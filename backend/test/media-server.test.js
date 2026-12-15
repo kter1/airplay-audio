@@ -5,7 +5,7 @@ import path from "node:path";
 import test from "node:test";
 
 import { startMediaServer } from "../src/media-server.js";
-import { makeTempDir, silentLogger } from "./helpers.js";
+import { makeTempDir, silentLogger, waitFor } from "./helpers.js";
 
 const SESSION_ID = "0123456789abcdef01234567";
 
@@ -112,4 +112,71 @@ test("reports a clear error when the media port is taken", async (t) => {
     }),
     /media plane cannot listen on 127\.0\.0\.1:\d+ \(EADDRINUSE\)/
   );
+});
+
+/** Wraps fs.open so a test can act between opening a file and reading it, and see which files stay open. */
+function trackOpenFiles(t, { onOpen = async () => {} } = {}) {
+  const tracker = { opened: 0, stillOpen: new Set() };
+  const realOpen = fs.open;
+  t.mock.method(fs, "open", async (...args) => {
+    const file = await realOpen.apply(fs, args);
+    tracker.opened += 1;
+    tracker.stillOpen.add(file);
+    const realClose = file.close.bind(file);
+    file.close = async () => {
+      await realClose();
+      tracker.stillOpen.delete(file);
+    };
+    await onOpen(...args);
+    return file;
+  });
+  return tracker;
+}
+
+test("a playlist replaced mid-request is still sent whole, with the right length", async (t) => {
+  const server = await setup(t);
+  const before = "#EXTM3U\n#EXTINF:2,\nsegment_000.ts\n";
+  // ffmpeg updates the playlist by renaming a new file over it.
+  trackOpenFiles(t, {
+    onOpen: async (filePath) => {
+      await fs.writeFile(`${filePath}.tmp`, `${before}#EXTINF:2,\nsegment_001.ts\n`);
+      await fs.rename(`${filePath}.tmp`, filePath);
+    }
+  });
+
+  const playlist = await request(server.port, { pathname: `/hls/${SESSION_ID}/live.m3u8` });
+  assert.equal(playlist.body, before);
+  assert.equal(Number(playlist.headers["content-length"]), before.length);
+});
+
+test("files are closed when the receiver drops its downloads", async (t) => {
+  const sessionDir = await makeTempDir();
+  await fs.writeFile(path.join(sessionDir, "segment_000.ts"), Buffer.alloc(20_000_000));
+  const server = await startMediaServer({
+    host: "127.0.0.1",
+    port: 0,
+    sessionId: SESSION_ID,
+    sessionDir,
+    allowedClientIp: "127.0.0.1",
+    logger: silentLogger
+  });
+  t.after(async () => {
+    await server.close();
+    await fs.rm(sessionDir, { recursive: true, force: true });
+  });
+  const files = trackOpenFiles(t);
+
+  for (let i = 0; i < 5; i += 1) {
+    await new Promise((resolve) => {
+      const req = http.get(server.urlFor("segment_000.ts"), { agent: false }, (res) => {
+        res.once("data", () => {
+          req.destroy();
+          resolve();
+        });
+      });
+      req.on("error", () => {});
+    });
+  }
+  await waitFor(() => files.stillOpen.size === 0, { timeoutMs: 2_000, message: "every file to be closed" });
+  assert.equal(files.opened, 5);
 });

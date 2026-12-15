@@ -14,6 +14,8 @@ import { spawn } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 
+import { isLoopbackAddress, normalizeRemoteAddress } from "../src/validation.js";
+
 export const SIMULATOR_MODEL = "AirPlaySimulator1,1";
 const MAX_BODY_BYTES = 16 * 1024;
 const MAX_RECORDED_REQUESTS = 50;
@@ -76,6 +78,31 @@ export function parsePlaylist(text, playlistUrl) {
   return segments;
 }
 
+/**
+ * Media must come from the device that asked for playback, as it does with the backend.
+ * Otherwise anyone who can reach the simulator could make it fetch arbitrary URLs.
+ */
+export function isMediaFromSender(contentUrl, senderAddress) {
+  const url = URL.parse(contentUrl ?? "");
+  return url?.protocol === "http:" && url.hostname === normalizeRemoteAddress(senderAddress);
+}
+
+/** How to point the backend and the extension at a simulator listening on host:port. */
+export function connectionHints(host, port) {
+  if (isLoopbackAddress(host) || host === "localhost") {
+    return {
+      backendCommand:
+        port === 7070 ? "npm run backend:demo" : `ALLOW_LOOPBACK_RECEIVER=1 AIRPLAY_PORT=${port} npm run backend:start`,
+      receiver: "127.0.0.1"
+    };
+  }
+  const isWildcard = /^[0.:]+$/.test(host);
+  return {
+    backendCommand: `AIRPLAY_PORT=${port} npm run backend:start`,
+    receiver: isWildcard ? "(this machine's LAN address)" : host
+  };
+}
+
 function readBody(req) {
   return new Promise((resolve, reject) => {
     const chunks = [];
@@ -114,30 +141,41 @@ export function createReceiverSimulator({
     lastError: null,
     requests: []
   };
-  const fetchedSegments = new Set();
-  let fetchTimer = null;
+  // The current /play request: its own segment list, and a signal that cancels its
+  // fetches, so nothing from an earlier playback counts towards a later one.
+  let playback = null;
   let server = null;
 
-  async function pullStream() {
-    if (!state.playing) {
-      return;
-    }
+  async function pullStream(current) {
+    const { contentUrl, segments, abort } = current;
+    const get = (url) =>
+      fetch(url, { redirect: "error", signal: AbortSignal.any([abort.signal, AbortSignal.timeout(3_000)]) });
     try {
-      const response = await fetch(state.contentUrl, { signal: AbortSignal.timeout(3_000) });
+      const response = await get(contentUrl);
       if (!response.ok) {
         throw new Error(`playlist answered HTTP ${response.status}`);
       }
+      const playlist = await response.text();
+      if (playback !== current) {
+        return;
+      }
       state.playlistFetches += 1;
-      for (const segment of parsePlaylist(await response.text(), state.contentUrl)) {
-        if (!state.playing || fetchedSegments.has(segment.url)) {
+      for (const segment of parsePlaylist(playlist, contentUrl)) {
+        if (segments.has(segment.url)) {
           continue;
         }
-        const segmentResponse = await fetch(segment.url, { signal: AbortSignal.timeout(3_000) });
+        if (new URL(segment.url).origin !== new URL(contentUrl).origin) {
+          throw new Error("segment is on a different server than the playlist");
+        }
+        const segmentResponse = await get(segment.url);
         if (!segmentResponse.ok) {
           throw new Error(`segment answered HTTP ${segmentResponse.status}`);
         }
         const bytes = (await segmentResponse.arrayBuffer()).byteLength;
-        fetchedSegments.add(segment.url);
+        if (playback !== current) {
+          return;
+        }
+        segments.add(segment.url);
         state.segmentsFetched += 1;
         state.bytesFetched += bytes;
         state.position += segment.duration;
@@ -145,17 +183,20 @@ export function createReceiverSimulator({
       }
       state.lastError = null;
     } catch (error) {
+      if (playback !== current) {
+        return;
+      }
       state.lastError = error.message;
       log(`fetch error: ${error.message}`);
     }
-    if (state.playing) {
-      fetchTimer = setTimeout(pullStream, fetchIntervalMs);
-    }
+    current.timer = setTimeout(pullStream, fetchIntervalMs, current);
   }
 
   function stopPlayback() {
     state.playing = false;
-    clearTimeout(fetchTimer);
+    clearTimeout(playback?.timer);
+    playback?.abort.abort();
+    playback = null;
   }
 
   function reply(res, status, body = "", contentType = "text/plain; charset=utf-8") {
@@ -208,8 +249,12 @@ export function createReceiverSimulator({
         reply(res, 400, "missing Content-Location\n");
         return;
       }
+      if (!isMediaFromSender(contentUrl, req.socket.remoteAddress)) {
+        reply(res, 403, "media must be served by the sender\n");
+        return;
+      }
       stopPlayback();
-      fetchedSegments.clear();
+      playback = { contentUrl, segments: new Set(), abort: new AbortController(), timer: null };
       Object.assign(state, {
         sessionId: req.headers["x-apple-session-id"] ?? null,
         contentUrl,
@@ -220,12 +265,12 @@ export function createReceiverSimulator({
       log(`play ${contentUrl}`);
       onPlay(contentUrl);
       reply(res, 200);
-      void pullStream();
+      void pullStream(playback);
       return;
     }
 
     if (route === "GET /playback-info") {
-      const ready = state.playing && state.segmentsFetched > 0;
+      const ready = playback !== null && playback.segments.size > 0;
       reply(
         res,
         200,
@@ -314,12 +359,9 @@ async function main() {
 
   await simulator.listen();
   console.log(`[simulator] AirPlay receiver simulator listening on http://${values.host}:${simulator.port}`);
-  const backendCommand =
-    simulator.port === 7070
-      ? "npm run backend:demo"
-      : `ALLOW_LOOPBACK_RECEIVER=1 AIRPLAY_PORT=${simulator.port} npm run backend:start`;
+  const { backendCommand, receiver } = connectionHints(values.host, simulator.port);
   console.log(`[simulator] start the backend with: ${backendCommand}`);
-  console.log("[simulator] then cast to receiver IP 127.0.0.1 from the extension");
+  console.log(`[simulator] then cast to receiver IP ${receiver} from the extension`);
 
   for (const signal of ["SIGINT", "SIGTERM"]) {
     process.once(signal, () => {

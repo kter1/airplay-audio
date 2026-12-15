@@ -51,7 +51,8 @@ export function buildFfmpegArgs(sessionDir) {
   ];
 }
 
-export function startTranscoder({ ffmpegPath, sessionDir, logger }) {
+/** Starts ffmpeg; rejects if the process cannot be launched. */
+export async function startTranscoder({ ffmpegPath, sessionDir, logger }) {
   const child = spawn(ffmpegPath, buildFfmpegArgs(sessionDir), {
     stdio: ["pipe", "ignore", "pipe"],
     shell: false
@@ -76,6 +77,10 @@ export function startTranscoder({ ffmpegPath, sessionDir, logger }) {
     ([code, signal]) => ({ code, signal }),
     (error) => ({ code: null, signal: null, error })
   );
+
+  await once(child, "spawn").catch((error) => {
+    throw new Error(`ffmpeg could not be started (${error.code ?? error.message})`, { cause: error });
+  });
 
   function isRunning() {
     return child.exitCode === null && child.signalCode === null;

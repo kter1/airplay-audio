@@ -1,6 +1,7 @@
-import fs from "node:fs";
+import fs from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
+import { pipeline } from "node:stream/promises";
 
 import { ensurePathWithinRoot } from "./transcoder.js";
 import { isAllowedHost, normalizeRemoteAddress } from "./validation.js";
@@ -15,6 +16,42 @@ const CONTENT_TYPES = {
 function sendStatus(res, status) {
   res.writeHead(status, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" });
   res.end(`${status} ${http.STATUS_CODES[status]}\n`);
+}
+
+/**
+ * Sends one file through a single open handle, so the length in the header matches the
+ * bytes sent even if ffmpeg replaces or deletes the file meanwhile. The handle is always
+ * closed, including when the receiver drops the connection partway through.
+ */
+async function sendFile(req, res, filePath, contentType) {
+  let file;
+  try {
+    file = await fs.open(filePath);
+  } catch {
+    sendStatus(res, 404);
+    return;
+  }
+  try {
+    const stats = await file.stat();
+    if (!stats.isFile()) {
+      sendStatus(res, 404);
+      return;
+    }
+    res.writeHead(200, {
+      "content-type": contentType,
+      "content-length": stats.size,
+      "cache-control": "no-store"
+    });
+    if (req.method === "HEAD" || stats.size === 0) {
+      res.end();
+      return;
+    }
+    await pipeline(file.createReadStream({ start: 0, end: stats.size - 1, autoClose: false }), res);
+  } catch {
+    res.destroy();
+  } finally {
+    await file.close();
+  }
 }
 
 /**
@@ -62,25 +99,7 @@ export async function startMediaServer({ host, port, sessionId, sessionDir, allo
       return;
     }
 
-    fs.stat(filePath, (statError, stats) => {
-      if (statError || !stats.isFile()) {
-        sendStatus(res, 404);
-        return;
-      }
-      res.writeHead(200, {
-        "content-type": CONTENT_TYPES[match[3]],
-        "content-length": stats.size,
-        "cache-control": "no-store"
-      });
-      if (req.method === "HEAD") {
-        res.end();
-        return;
-      }
-      const stream = fs.createReadStream(filePath);
-      // A segment can be deleted by ffmpeg's sliding window mid-read; just drop the response.
-      stream.on("error", () => res.destroy());
-      stream.pipe(res);
-    });
+    void sendFile(req, res, filePath, CONTENT_TYPES[match[3]]);
   });
 
   server.requestTimeout = 10_000;

@@ -74,7 +74,8 @@ function unref(timer) {
  *                                        idle or max-duration timeout
  *
  * Every exit path goes through #teardown, which is idempotent and releases the
- * receiver, media plane, ffmpeg process, and session directory in that order.
+ * receiver, media plane, ffmpeg process, and session directory in that order. A new
+ * session waits for that cleanup, because it reuses the media plane's port.
  * Emits "state" on every change and "ended" once, both with the session.
  */
 export class SessionManager extends EventEmitter {
@@ -84,6 +85,7 @@ export class SessionManager extends EventEmitter {
   #active = null;
   #startQueue = Promise.resolve();
   #teardowns = new WeakMap();
+  #cleanups = new Set();
 
   constructor({ config, logger, deps = {} }) {
     super();
@@ -145,10 +147,17 @@ export class SessionManager extends EventEmitter {
     return this.#teardown(session, reason, error);
   }
 
+  /** Ends the active session and waits for every session's cleanup, including earlier ones. */
   async shutdown() {
+    await this.#startQueue; // A session still being set up has to be released too.
     if (this.#active) {
-      await this.#teardown(this.#active, "server-shutdown");
+      void this.#teardown(this.#active, "server-shutdown");
     }
+    await this.#cleanupsDone();
+  }
+
+  async #cleanupsDone() {
+    await Promise.allSettled(this.#cleanups);
   }
 
   async #start(receiverIp) {
@@ -161,16 +170,18 @@ export class SessionManager extends EventEmitter {
       );
     }
 
-    if (this.#active) {
-      await this.#teardown(this.#active, "replaced-by-new-session");
-    }
-
+    // Checked first, so a receiver that cannot be reached does not end the current cast.
     let mediaHost;
     try {
       mediaHost = this.#deps.selectMediaHost(receiverIp, { override: config.mediaHost });
     } catch (error) {
       throw new SessionError(409, "no_route_to_receiver", error.message);
     }
+
+    if (this.#active) {
+      void this.#teardown(this.#active, "replaced-by-new-session");
+    }
+    await this.#cleanupsDone();
 
     const session = {
       id: crypto.randomBytes(12).toString("hex"),
@@ -182,7 +193,7 @@ export class SessionManager extends EventEmitter {
       endReason: null,
       error: null,
       streamAttached: false,
-      playbackStarted: false,
+      playRequested: false,
       backpressureLogged: false,
       lastChunkAt: Date.now(),
       bytesReceived: 0,
@@ -207,7 +218,7 @@ export class SessionManager extends EventEmitter {
         logger: this.#logger
       });
       session.mediaUrl = session.mediaServer.urlFor(PLAYLIST_NAME);
-      session.transcoder = this.#deps.startTranscoder({
+      session.transcoder = await this.#deps.startTranscoder({
         ffmpegPath: config.ffmpegPath,
         sessionDir: session.sessionDir,
         logger: this.#logger
@@ -279,11 +290,18 @@ export class SessionManager extends EventEmitter {
         return;
       }
 
-      await session.airplay.play(session.mediaUrl);
+      session.playRequested = true;
+      try {
+        await session.airplay.play(session.mediaUrl);
+      } catch (error) {
+        // An HTTP status is a definite refusal. After a timeout or a lost connection the
+        // receiver may be playing anyway, so teardown still has to tell it to stop.
+        session.playRequested = !error.status;
+        throw error;
+      }
       if (session.ended) {
         return;
       }
-      session.playbackStarted = true;
       this.#setState(session, SessionState.PLAYING);
       this.#pollReceiver(session);
     } catch (error) {
@@ -338,7 +356,10 @@ export class SessionManager extends EventEmitter {
         settle = { resolve, reject };
       });
       this.#teardowns.set(session, pending);
-      this.#runTeardown(session, reason, error).then(settle.resolve, settle.reject);
+      this.#cleanups.add(pending);
+      this.#runTeardown(session, reason, error)
+        .then(settle.resolve, settle.reject)
+        .finally(() => this.#cleanups.delete(pending));
     }
     return pending;
   }
@@ -367,7 +388,7 @@ export class SessionManager extends EventEmitter {
   async #releaseResources(session, reason) {
     const steps = [
       async () => {
-        if (session.airplay && session.playbackStarted) {
+        if (session.airplay && session.playRequested) {
           await session.airplay.stop();
         }
       },

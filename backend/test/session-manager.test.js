@@ -5,9 +5,9 @@ import { AirPlayError } from "../src/airplay-client.js";
 import { SessionError, SessionManager, SessionState, viewSession } from "../src/session-manager.js";
 import { createFakeDeps, silentLogger, testConfig, waitForState } from "./helpers.js";
 
-function setup({ config = {}, ...fakeOptions } = {}) {
+function setup({ config = {}, overrideDeps = () => ({}), ...fakeOptions } = {}) {
   const fakes = createFakeDeps(fakeOptions);
-  fakes.manager = new SessionManager({ config: testConfig(config), logger: silentLogger, deps: fakes.deps });
+  fakes.manager = new SessionManager({ config: testConfig(config), logger: silentLogger, deps: { ...fakes.deps, ...overrideDeps(fakes.deps) } });
   return fakes;
 }
 
@@ -197,4 +197,139 @@ test("sessions end at the configured maximum duration", async (t) => {
   assert.equal(session.ended, false);
   t.mock.timers.tick(1_000);
   assert.equal(session.endReason, "max-duration-reached");
+});
+
+/** A promise that the test settles by hand. */
+function deferred() {
+  let settle;
+  const promise = new Promise((resolve, reject) => {
+    settle = { resolve, reject };
+  });
+  return { promise, ...settle };
+}
+
+test("a start that cannot reach its receiver leaves the current cast running", async () => {
+  const { manager } = setup({
+    overrideDeps: (deps) => ({
+      selectMediaHost(receiverIp) {
+        if (receiverIp === "172.16.0.9") {
+          throw new Error("no local network interface shares a subnet");
+        }
+        return deps.selectMediaHost(receiverIp);
+      }
+    })
+  });
+  const current = await manager.start("192.168.1.77");
+  await assert.rejects(manager.start("172.16.0.9"), { statusCode: 409, code: "no_route_to_receiver" });
+  assert.equal(manager.active, current);
+  assert.equal(current.ended, false);
+  await manager.shutdown();
+});
+
+test("a new session waits until the previous one has released the media port", async () => {
+  const portReleased = deferred();
+  let listening = 0;
+  const { manager } = setup({
+    overrideDeps: (deps) => ({
+      async startMediaServer(options) {
+        assert.equal(listening, 0, "the media port is still in use");
+        listening += 1;
+        const server = await deps.startMediaServer(options);
+        return {
+          ...server,
+          async close() {
+            await portReleased.promise;
+            listening -= 1;
+          }
+        };
+      }
+    })
+  });
+  const first = await manager.start("192.168.1.77");
+  const ending = manager.end(first, "client-stop");
+  assert.equal(manager.active, null);
+
+  const starting = manager.start("192.168.1.78");
+  setTimeout(portReleased.resolve, 30);
+  const second = await starting;
+  assert.equal(manager.active, second);
+  await ending;
+  await manager.shutdown();
+});
+
+test("shutdown waits for a cleanup that is already running", async () => {
+  const { manager, calls } = setup({
+    overrideDeps: (deps) => ({
+      async removeSessionDirectory(...args) {
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        return deps.removeSessionDirectory(...args);
+      }
+    })
+  });
+  const session = await manager.start("192.168.1.77");
+  void manager.end(session, "stream-closed");
+  assert.equal(manager.active, null);
+  await manager.shutdown();
+  assert.equal(calls.dirRemovals, 1);
+});
+
+test("shutdown releases a session that was still being set up", async () => {
+  const { manager, calls } = setup({
+    overrideDeps: (deps) => ({
+      async createSessionDirectory(...args) {
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        return deps.createSessionDirectory(...args);
+      }
+    })
+  });
+  const starting = manager.start("192.168.1.77");
+  await manager.shutdown();
+  assert.equal((await starting).endReason, "server-shutdown");
+  assert.equal(calls.dirRemovals, 1);
+  assert.equal(manager.active, null);
+});
+
+test("the receiver is told to stop when a play request may have reached it", async () => {
+  // Stopped while the receiver is still answering /play.
+  const answer = deferred();
+  const sent = deferred();
+  const inFlight = setup({
+    overrideDeps: (deps) => ({
+      createAirPlayClient: () => ({
+        ...deps.createAirPlayClient(),
+        play() {
+          sent.resolve();
+          return answer.promise;
+        }
+      })
+    })
+  });
+  const session = await inFlight.manager.start("192.168.1.77");
+  inFlight.manager.ingest(session, Buffer.from([1]));
+  await sent.promise;
+  await inFlight.manager.end(session, "client-stop");
+  answer.resolve();
+  assert.equal(inFlight.calls.receiverStops, 1);
+
+  // No answer at all: the request may still have taken effect.
+  const timedOut = setup({ playError: new AirPlayError("receiver did not answer POST /play within 3000 ms") });
+  const second = await timedOut.manager.start("192.168.1.77");
+  const ended = endedWith(timedOut.manager);
+  timedOut.manager.ingest(second, Buffer.from([1]));
+  await ended;
+  assert.equal(second.endReason, "playback-failed");
+  assert.equal(timedOut.calls.receiverStops, 1);
+});
+
+test("ffmpeg failing to launch fails the start and releases everything", async () => {
+  const { manager, calls } = setup({
+    overrideDeps: () => ({
+      async startTranscoder() {
+        throw new Error("ffmpeg could not be started (EACCES)");
+      }
+    })
+  });
+  await assert.rejects(manager.start("192.168.1.77"), { statusCode: 503, code: "session_setup_failed", message: /EACCES/ });
+  assert.equal(manager.active, null);
+  assert.deepEqual([calls.mediaCloses, calls.dirRemovals], [1, 1]);
 });

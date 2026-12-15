@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import http from "node:http";
+import net from "node:net";
 import test from "node:test";
 
 import { AirPlayError, buildPlayBody, createAirPlayClient, parsePlistDict } from "../src/airplay-client.js";
@@ -92,15 +93,15 @@ test("client explains why a receiver refused playback", async (t) => {
     [500, /HTTP 500/]
   ]) {
     const receiver = await createReceiverSimulator({ port: 0, playStatus: status }).listen();
+    t.after(() => receiver.close());
     const client = createAirPlayClient({ host: "127.0.0.1", port: receiver.port });
+    t.after(() => client.close());
     await assert.rejects(client.play("http://127.0.0.1/live.m3u8"), (error) => {
       assert.ok(error instanceof AirPlayError);
       assert.equal(error.status, status);
       assert.match(error.message, pattern);
       return true;
     });
-    client.close();
-    await receiver.close();
   }
   t.diagnostic("401, 403 and 5xx each map to an actionable message");
 });
@@ -126,4 +127,50 @@ test("client reports unreachable and unresponsive receivers", async (t) => {
   const slow = createAirPlayClient({ host: "127.0.0.1", port: silent.address().port, timeoutMs: 100 });
   await assert.rejects(slow.playbackInfo(), /did not answer GET \/playback-info within 100 ms/);
   slow.close();
+});
+
+test("parsePlistDict never takes a value from a nested dictionary", () => {
+  const xml = `<plist><dict>
+    <key>item</key><dict><key>position</key><real>99</real><key>more</key><dict><key>rate</key><integer>9</integer></dict></dict>
+    <key>empty</key><array/>
+    <key>position</key><real>2</real>
+    <key>rate</key><integer>1</integer>
+  </dict></plist>`;
+  assert.deepEqual(parsePlistDict(xml), { position: 2, rate: 1 });
+});
+
+test("a receiver that hangs up partway through an answer is an error, not a hang", { timeout: 5_000 }, async (t) => {
+  const receiver = net.createServer((socket) => {
+    socket.on("error", () => {});
+    socket.once("data", () => socket.end("HTTP/1.1 200 OK\r\nContent-Length: 500\r\n\r\npartial"));
+  });
+  await new Promise((resolve) => receiver.listen(0, "127.0.0.1", resolve));
+  t.after(() => receiver.close());
+
+  const client = createAirPlayClient({ host: "127.0.0.1", port: receiver.address().port });
+  t.after(() => client.close());
+  await assert.rejects(client.stop(), /closed the connection while answering POST \/stop/);
+});
+
+test("the time limit covers slow answers and requests waiting for the connection", { timeout: 5_000 }, async (t) => {
+  // Sends a byte now and then, so the connection is never idle but never finishes either.
+  const receiver = http.createServer((_req, res) => {
+    res.writeHead(200, { "content-length": 10_000 });
+    const drip = setInterval(() => res.write("x"), 20);
+    res.on("close", () => clearInterval(drip));
+  });
+  await new Promise((resolve) => receiver.listen(0, "127.0.0.1", resolve));
+  t.after(() => {
+    receiver.closeAllConnections();
+    receiver.close();
+  });
+
+  const client = createAirPlayClient({ host: "127.0.0.1", port: receiver.address().port, timeoutMs: 150 });
+  t.after(() => client.close());
+  const started = Date.now();
+  const results = await Promise.allSettled([client.playbackInfo(), client.stop()]);
+  for (const result of results) {
+    assert.match(result.reason?.message ?? "", /did not answer .* within 150 ms/);
+  }
+  assert.ok(Date.now() - started < 1_000, "both requests stop waiting at the limit");
 });

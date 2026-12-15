@@ -75,7 +75,7 @@ test("waitForPlaylist gives up on timeout and on abort", async (t) => {
 
 test("transcoder survives ffmpeg rejecting its input", { skip: !ffmpegPath && "ffmpeg not installed" }, async () => {
   const dir = await makeTempDir();
-  const transcoder = startTranscoder({ ffmpegPath, sessionDir: dir, logger: silentLogger });
+  const transcoder = await startTranscoder({ ffmpegPath, sessionDir: dir, logger: silentLogger });
   transcoder.write(Buffer.from("this is not webm"));
   transcoder.child.stdin.end();
 
@@ -89,10 +89,19 @@ test("transcoder survives ffmpeg rejecting its input", { skip: !ffmpegPath && "f
 
 test("transcoder stops a running ffmpeg promptly", { skip: !ffmpegPath && "ffmpeg not installed" }, async () => {
   const dir = await makeTempDir();
-  const transcoder = startTranscoder({ ffmpegPath, sessionDir: dir, logger: silentLogger });
+  const transcoder = await startTranscoder({ ffmpegPath, sessionDir: dir, logger: silentLogger });
   const started = Date.now();
   await transcoder.stop("test");
   assert.ok(Date.now() - started < 3_000);
   assert.notEqual(transcoder.child.exitCode ?? transcoder.child.signalCode, null);
+  await fs.rm(dir, { recursive: true, force: true });
+});
+
+test("starting reports an ffmpeg that cannot be launched", async () => {
+  const dir = await makeTempDir();
+  await assert.rejects(
+    startTranscoder({ ffmpegPath: path.join(dir, "missing-ffmpeg"), sessionDir: dir, logger: silentLogger }),
+    /ffmpeg could not be started \(ENOENT\)/
+  );
   await fs.rm(dir, { recursive: true, force: true });
 });

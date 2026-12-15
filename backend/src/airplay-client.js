@@ -36,18 +36,40 @@ function decodeXmlEntities(text) {
 
 const PLIST_ENTRY = /<key>([^<]+)<\/key>\s*(?:<(real|integer|string|date)>([^<]*)<\/\2>|<(true|false)\s*\/>)/g;
 
+/** Returns only the text directly inside the root <dict>, leaving out nested collections. */
+function rootDictText(xml) {
+  let depth = 0;
+  let from = 0;
+  let text = "";
+  for (const match of xml.matchAll(/<(\/?)(?:dict|array)\b[^<>]*?(\/?)>/g)) {
+    const [tag, closing, selfClosing] = match;
+    if (depth === 1) {
+      text += xml.slice(from, match.index);
+    }
+    from = match.index + tag.length;
+    if (closing) {
+      depth -= 1;
+      if (depth <= 0) {
+        break;
+      }
+    } else if (!selfClosing) {
+      depth += 1;
+    }
+  }
+  return text;
+}
+
 /**
- * Reads the scalar values of a flat XML property list, which is all the receiver's
- * /server-info and /playback-info responses need. Arrays (e.g. loadedTimeRanges) are
- * dropped so their nested keys cannot shadow top-level ones.
+ * Reads the scalar values of an XML property list's root dictionary, which is all the
+ * receiver's /server-info and /playback-info responses need. Nested collections (e.g.
+ * loadedTimeRanges) are skipped so their keys cannot stand in for top-level ones.
  */
 export function parsePlistDict(xml) {
   const result = {};
   if (typeof xml !== "string") {
     return result;
   }
-  const flat = xml.replace(/<array>[\s\S]*?<\/array>/g, "");
-  for (const [, key, type, text, bool] of flat.matchAll(PLIST_ENTRY)) {
+  for (const [, key, type, text, bool] of rootDictText(xml).matchAll(PLIST_ENTRY)) {
     if (Object.hasOwn(result, key)) {
       continue;
     }
@@ -90,36 +112,40 @@ export function createAirPlayClient({ host, port = 7000, timeoutMs = 3_000 }) {
         headers["Content-Type"] = contentType;
       }
 
-      const req = http.request(
-        { host, port, method, path: pathname, headers, agent, timeout: timeoutMs },
-        (res) => {
-          const chunks = [];
-          let received = 0;
-          res.on("data", (chunk) => {
-            received += chunk.length;
-            if (received > MAX_RESPONSE_BYTES) {
-              req.destroy(new AirPlayError(`receiver response to ${pathname} is too large`));
-              return;
-            }
-            chunks.push(chunk);
-          });
-          res.on("end", () => {
-            resolve({ status: res.statusCode, body: Buffer.concat(chunks).toString("utf8") });
-          });
-        }
-      );
+      const fail = (error) => {
+        clearTimeout(deadline);
+        reject(error);
+        req.destroy();
+      };
 
-      req.on("timeout", () => {
-        req.destroy(new AirPlayError(`receiver did not answer ${method} ${pathname} within ${timeoutMs} ms`));
+      const req = http.request({ host, port, method, path: pathname, headers, agent }, (res) => {
+        const chunks = [];
+        let received = 0;
+        res.on("data", (chunk) => {
+          received += chunk.length;
+          if (received > MAX_RESPONSE_BYTES) {
+            fail(new AirPlayError(`receiver response to ${pathname} is too large`));
+            return;
+          }
+          chunks.push(chunk);
+        });
+        res.on("end", () => {
+          clearTimeout(deadline);
+          resolve({ status: res.statusCode, body: Buffer.concat(chunks).toString("utf8") });
+        });
+        // Once a response has started, a lost connection is reported here, not on `req`.
+        res.on("error", (cause) => {
+          fail(new AirPlayError(`receiver closed the connection while answering ${method} ${pathname}`, { cause }));
+        });
       });
-      req.on("error", (error) => {
-        reject(
-          error instanceof AirPlayError
-            ? error
-            : new AirPlayError(`cannot reach receiver at ${host}:${port} (${error.code ?? error.message})`, {
-                cause: error
-              })
-        );
+
+      // Covers the whole request, including time spent queued for the single connection.
+      const deadline = setTimeout(() => {
+        fail(new AirPlayError(`receiver did not answer ${method} ${pathname} within ${timeoutMs} ms`));
+      }, timeoutMs);
+
+      req.on("error", (cause) => {
+        fail(new AirPlayError(`cannot reach receiver at ${host}:${port} (${cause.code ?? cause.message})`, { cause }));
       });
       req.end(payload);
     });
