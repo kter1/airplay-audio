@@ -4,8 +4,8 @@
  *
  * It implements the slice of the receiver HTTP API the backend uses (/server-info,
  * /play, /playback-info, /stop) and, like a real receiver, pulls the HLS playlist and
- * segments it is told to play. With --play it also hands the stream to ffplay so you
- * can hear it, which makes the whole pipeline demoable without an Apple TV.
+ * segments it is told to play. With --play it also pipes those segments into ffplay so
+ * you can hear them, which makes the whole pipeline demoable without an Apple TV.
  *
  *   node tools/receiver-simulator.js [--host 127.0.0.1] [--port 7070] [--play]
  */
@@ -128,6 +128,7 @@ export function createReceiverSimulator({
   playStatus = 200,
   log = () => {},
   onPlay = () => {},
+  onSegment = () => {},
   onStop = () => {}
 } = {}) {
   const state = {
@@ -171,15 +172,16 @@ export function createReceiverSimulator({
         if (!segmentResponse.ok) {
           throw new Error(`segment answered HTTP ${segmentResponse.status}`);
         }
-        const bytes = (await segmentResponse.arrayBuffer()).byteLength;
+        const body = Buffer.from(await segmentResponse.arrayBuffer());
         if (playback !== current) {
           return;
         }
         segments.add(segment.url);
         state.segmentsFetched += 1;
-        state.bytesFetched += bytes;
+        state.bytesFetched += body.length;
         state.position += segment.duration;
-        log(`received ${segment.url.split("/").pop()} (${(bytes / 1024).toFixed(1)} KiB, ${segment.duration.toFixed(1)} s)`);
+        log(`received ${segment.url.split("/").pop()} (${(body.length / 1024).toFixed(1)} KiB, ${segment.duration.toFixed(1)} s)`);
+        onSegment(body);
       }
       state.lastError = null;
     } catch (error) {
@@ -334,8 +336,11 @@ async function main() {
     }
   });
 
+  // ffplay only gets the segment bytes this simulator fetched, never a URL: the media
+  // checks above then cover everything it plays, and it opens no connections itself.
   let player = null;
   const stopPlayer = () => {
+    player?.stdin.end();
     player?.kill("SIGTERM");
     player = null;
   };
@@ -344,15 +349,25 @@ async function main() {
     host: values.host,
     port: Number(values.port),
     log: (message) => console.log(`[simulator] ${message}`),
-    onPlay: (url) => {
+    onPlay: () => {
       if (!values.play) {
         return;
       }
       stopPlayer();
-      player = spawn("ffplay", ["-nodisp", "-autoexit", "-loglevel", "error", url], { stdio: "inherit" });
+      player = spawn(
+        "ffplay",
+        ["-nodisp", "-autoexit", "-loglevel", "error", "-protocol_whitelist", "pipe", "-f", "mpegts", "-i", "pipe:0"],
+        { stdio: ["pipe", "inherit", "inherit"] }
+      );
+      player.stdin.on("error", () => {
+        // ffplay exited (or never started); the error handler below explains why.
+      });
       player.on("error", (error) => {
         console.error(`[simulator] could not start ffplay (${error.message}); install ffmpeg to hear audio`);
       });
+    },
+    onSegment: (bytes) => {
+      player?.stdin.write(bytes);
     },
     onStop: stopPlayer
   });

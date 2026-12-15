@@ -3,7 +3,13 @@ import http from "node:http";
 import net from "node:net";
 import test from "node:test";
 
-import { AirPlayError, buildPlayBody, createAirPlayClient, parsePlistDict } from "../src/airplay-client.js";
+import {
+  AirPlayError,
+  buildPlayBody,
+  checkReceiverReachable,
+  createAirPlayClient,
+  parsePlistDict
+} from "../src/airplay-client.js";
 import { SIMULATOR_MODEL, createReceiverSimulator } from "../tools/receiver-simulator.js";
 
 test("buildPlayBody produces an AirPlay text/parameters body", () => {
@@ -128,6 +134,56 @@ test("client reports unreachable and unresponsive receivers", async (t) => {
   await assert.rejects(slow.playbackInfo(), /did not answer GET \/playback-info within 100 ms/);
   slow.close();
 });
+
+test("checkReceiverReachable only connects, and reports refused or silent receivers", async (t) => {
+  const listener = net.createServer();
+  await new Promise((resolve) => listener.listen(0, "127.0.0.1", resolve));
+  t.after(() => listener.close());
+  const accepted = new Promise((resolve) => listener.once("connection", resolve));
+  await checkReceiverReachable({ host: "127.0.0.1", port: listener.address().port });
+  const socket = await accepted;
+  const received = [];
+  socket.on("data", (chunk) => received.push(chunk));
+  await new Promise((resolve) => socket.once("close", resolve));
+  assert.deepEqual(received, [], "the check sends nothing and closes the connection");
+
+  const closed = net.createServer();
+  await new Promise((resolve) => closed.listen(0, "127.0.0.1", resolve));
+  const unusedPort = closed.address().port;
+  await new Promise((resolve) => closed.close(resolve));
+  await assert.rejects(checkReceiverReachable({ host: "127.0.0.1", port: unusedPort }), (error) => {
+    assert.ok(error instanceof AirPlayError);
+    assert.match(error.message, /cannot reach receiver .*ECONNREFUSED/);
+    return true;
+  });
+
+  // TEST-NET-1 is never routed: the connection either hangs (time limit) or fails at once.
+  await assert.rejects(checkReceiverReachable({ host: "192.0.2.1", timeoutMs: 100 }), (error) => {
+    assert.ok(error instanceof AirPlayError);
+    assert.match(error.message, /did not accept a connection within 100 ms|cannot reach receiver/);
+    return true;
+  });
+});
+
+test(
+  "requests leave from localAddress, so a multi-homed sender's media URL matches it",
+  { skip: process.platform !== "linux" && "binding 127.0.0.2 needs Linux's 127.0.0.0/8 loopback" },
+  async (t) => {
+    // The simulator only plays media served by the address that sent /play.
+    const receiver = await createReceiverSimulator({ port: 0 }).listen();
+    t.after(() => receiver.close());
+    const mediaUrl = "http://127.0.0.2:8091/hls/a/live.m3u8";
+
+    const unbound = createAirPlayClient({ host: "127.0.0.1", port: receiver.port });
+    t.after(() => unbound.close());
+    await assert.rejects(unbound.play(mediaUrl), { status: 403 });
+
+    const bound = createAirPlayClient({ host: "127.0.0.1", port: receiver.port, localAddress: "127.0.0.2" });
+    t.after(() => bound.close());
+    await bound.play(mediaUrl);
+    assert.equal(receiver.state.contentUrl, mediaUrl);
+  }
+);
 
 test("parsePlistDict never takes a value from a nested dictionary", () => {
   const xml = `<plist><dict>

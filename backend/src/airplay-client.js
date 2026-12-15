@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import http from "node:http";
+import net from "node:net";
 
 /**
  * Minimal client for the AirPlay 1 HTTP media API (port 7000) spoken by Apple TV
@@ -94,7 +95,39 @@ function describeFailure(action, status) {
   return `${action} failed: receiver answered HTTP ${status}`;
 }
 
-export function createAirPlayClient({ host, port = 7000, timeoutMs = 3_000 }) {
+/**
+ * Resolves once the receiver accepts a TCP connection on its AirPlay port, and rejects
+ * with an AirPlayError if it refuses or does not answer in time. Nothing is sent, so
+ * the check never touches a playback session.
+ */
+export function checkReceiverReachable({ host, port = 7000, localAddress, timeoutMs = 3_000 }) {
+  return new Promise((resolve, reject) => {
+    const socket = net.connect({ host, port, localAddress });
+    const done = (error) => {
+      clearTimeout(deadline);
+      socket.destroy();
+      if (error) {
+        reject(error);
+      } else {
+        resolve();
+      }
+    };
+    const deadline = setTimeout(() => {
+      done(new AirPlayError(`receiver at ${host}:${port} did not accept a connection within ${timeoutMs} ms`));
+    }, timeoutMs);
+    socket.once("connect", () => done());
+    socket.once("error", (cause) => {
+      done(new AirPlayError(`cannot reach receiver at ${host}:${port} (${cause.code ?? cause.message})`, { cause }));
+    });
+  });
+}
+
+/**
+ * `localAddress` should be the address the media is served from. A receiver then sees
+ * requests come from the same address as the stream, even on a machine with several
+ * addresses, where the operating system would otherwise pick the source.
+ */
+export function createAirPlayClient({ host, port = 7000, localAddress, timeoutMs = 3_000 }) {
   // One persistent connection: receivers associate a playback session with the
   // connection that started it, so polling must reuse that same socket.
   const agent = new http.Agent({ keepAlive: true, maxSockets: 1 });
@@ -118,7 +151,7 @@ export function createAirPlayClient({ host, port = 7000, timeoutMs = 3_000 }) {
         req.destroy();
       };
 
-      const req = http.request({ host, port, method, path: pathname, headers, agent }, (res) => {
+      const req = http.request({ host, port, localAddress, method, path: pathname, headers, agent }, (res) => {
         const chunks = [];
         let received = 0;
         res.on("data", (chunk) => {

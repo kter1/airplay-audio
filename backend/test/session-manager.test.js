@@ -226,6 +226,41 @@ test("a start that cannot reach its receiver leaves the current cast running", a
   await manager.shutdown();
 });
 
+test("a start whose receiver does not answer leaves the current cast running", async () => {
+  const { manager, calls } = setup({
+    overrideDeps: (deps) => ({
+      async checkReceiverReachable(options) {
+        await deps.checkReceiverReachable(options);
+        if (options.host === "192.168.1.99") {
+          throw new AirPlayError("cannot reach receiver at 192.168.1.99:7000 (EHOSTUNREACH)");
+        }
+      }
+    })
+  });
+  const current = await manager.start("192.168.1.77");
+  await assert.rejects(manager.start("192.168.1.99"), (error) => {
+    assert.equal(error.statusCode, 502);
+    assert.equal(error.code, "receiver_unreachable");
+    assert.match(error.message, /EHOSTUNREACH/);
+    return true;
+  });
+  assert.equal(manager.active, current);
+  assert.equal(current.ended, false);
+  assert.equal(calls.mediaCloses, 0, "nothing was set up for the unreachable receiver");
+  await manager.shutdown();
+});
+
+test("AirPlay traffic leaves from the address the media is served on", async () => {
+  const { manager, calls } = setup();
+  await manager.start("192.168.1.77");
+  // The fake media host is 192.168.1.20, as selectMediaHost would pick on that subnet.
+  assert.deepEqual(calls.receiverChecks.map(({ host, localAddress }) => ({ host, localAddress })), [
+    { host: "192.168.1.77", localAddress: "192.168.1.20" }
+  ]);
+  assert.equal(calls.clients[0].localAddress, "192.168.1.20");
+  await manager.shutdown();
+});
+
 test("a new session waits until the previous one has released the media port", async () => {
   const portReleased = deferred();
   let listening = 0;

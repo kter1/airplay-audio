@@ -80,6 +80,7 @@ Every path into `ended` goes through one idempotent teardown. Concurrent callers
 | A LAN device reads the stream or probes the media plane | Binds to one interface; answers only the receiver's IP; GET/HEAD only; only `.m3u8`/`.ts` files of the active session's 96-bit random path; exists only during a session | `media-server.test.js` |
 | Path traversal through HLS file names | Strict filename pattern plus a resolved-path containment check | `media-server.test.js`: "serves nothing outside the session's HLS files"; `transcoder.test.js` |
 | SSRF: the backend is pointed at arbitrary hosts | Receiver must be an RFC 1918 address (exact boundaries tested); the client also re-validates for UX | `validation.test.js`, `receiver-ip.test.mjs` (client/server contract) |
+| The receiver simulator (a development tool) is used to make requests to other hosts | Listens on loopback unless told otherwise; plays only media served by the address that sent `/play`; segments must come from the playlist's server; no redirects. With `--play`, ffplay gets only the segment bytes the simulator fetched, on stdin, and is limited to the `pipe` protocol | `receiver-simulator.test.js` |
 | Command injection through ffmpeg | `spawn` with an argument array and `shell: false`; ffmpeg only from fixed absolute paths, never resolved through `PATH` | `config.test.js`: "resolveFfmpegPath only runs executables at absolute paths"; policy check |
 | A malicious or broken receiver | 3 s limit on every request, 64 KiB response cap, plist parser that reads only top-level values; repeated failures end the session | `airplay-client.test.js` |
 | Resource exhaustion | Body limit 8 KiB, WebSocket frame limit 512 KiB, one session at a time, idle timeout, max duration, temp files deleted on every exit path | `session-manager.test.js` (mocked timers), `e2e.test.js` |
@@ -97,7 +98,7 @@ Every path into `ended` goes through one idempotent teardown. Concurrent callers
 
 **Capture in an offscreen document.** Chrome closes a popup the moment the user clicks elsewhere, and MV3 suspends idle service workers, so neither can hold a `MediaStream`. An offscreen document with the `USER_MEDIA` reason can. Only the service worker can create it, and offscreen documents can only use `chrome.runtime`, so state flows offscreen document → service worker → `chrome.storage.session` → popup.
 
-**Keep one persistent connection to the receiver.** AirPlay receivers associate a playback session with the connection that started it. The client uses a keep-alive agent with `maxSockets: 1`, and a test asserts that `/play`, the polls, and `/stop` share one TCP connection.
+**Keep one persistent connection to the receiver.** AirPlay receivers associate a playback session with the connection that started it. The client uses a keep-alive agent with `maxSockets: 1`, and a test asserts that `/play`, the polls, and `/stop` share one TCP connection. The connection also leaves from the address the media is served on, so on a machine with several addresses the receiver sees requests and media come from the same place.
 
 **Inject dependencies into the session manager.** The session manager takes its collaborators (ffmpeg, media plane, AirPlay client, filesystem) as injectable functions. Lifecycle rules can then be tested in milliseconds with fakes, including timeouts under mocked timers, while one end-to-end test exercises the real versions together.
 
@@ -113,3 +114,4 @@ Every path into `ended` goes through one idempotent teardown. Concurrent callers
 | The extension stops sending audio | Idle timeout (20 s) ends the session |
 | The backend shuts down (Ctrl-C) | The active session is torn down, including `/stop` to the receiver and deleting temp files |
 | No local interface shares the receiver's subnet | `409 no_route_to_receiver` before anything starts or a running cast is replaced; `MEDIA_HOST` can override |
+| The receiver does not accept connections on its AirPlay port | `502 receiver_unreachable` within 3 s, before anything starts or a running cast is replaced |

@@ -43,8 +43,8 @@ async function listen(t, handler) {
   return `http://127.0.0.1:${server.address().port}`;
 }
 
-async function startSimulator(t) {
-  const simulator = await createReceiverSimulator({ port: 0, fetchIntervalMs: 20 }).listen();
+async function startSimulator(t, options = {}) {
+  const simulator = await createReceiverSimulator({ port: 0, fetchIntervalMs: 20, ...options }).listen();
   const client = createAirPlayClient({ host: "127.0.0.1", port: simulator.port });
   t.after(async () => {
     client.close();
@@ -82,6 +82,28 @@ test("simulator does not follow a playlist or redirect to another server", async
     await client.play(`${media}${playlist}`);
     await waitFor(() => simulator.state.lastError !== null, { message: "the fetch to be refused" });
   }
+  assert.equal(otherRequests, 0);
+});
+
+test("simulator hands the player only segment bytes it fetched and checked", async (t) => {
+  let otherRequests = 0;
+  const other = await listen(t, (_req, res) => {
+    otherRequests += 1;
+    res.end("private");
+  });
+  const media = await listen(t, (req, res) => {
+    if (req.url === "/live.m3u8") {
+      res.end(`#EXTM3U\n#EXTINF:2,\none.ts\n#EXTINF:2,\ntwo.ts\n#EXTINF:2,\n${other}/three.ts\n`);
+    } else {
+      res.end(`audio ${req.url}`);
+    }
+  });
+  const played = [];
+  const { simulator, client } = await startSimulator(t, { onSegment: (bytes) => played.push(bytes.toString()) });
+  await client.play(`${media}/live.m3u8`);
+  await waitFor(() => simulator.state.lastError !== null, { message: "the foreign segment to be refused" });
+  // Each segment is handed over once, in order, and nothing from another server is.
+  assert.deepEqual(played, ["audio /one.ts", "audio /two.ts"]);
   assert.equal(otherRequests, 0);
 });
 

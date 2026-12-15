@@ -48,9 +48,12 @@ export function createFakeDeps({
   playlistReady = true,
   playError = null,
   playbackInfoError = null,
-  selectMediaHostError = null
+  selectMediaHostError = null,
+  receiverCheckError = null
 } = {}) {
   const calls = {
+    receiverChecks: [],
+    clients: [],
     play: [],
     receiverStops: 0,
     clientCloses: 0,
@@ -91,6 +94,12 @@ export function createFakeDeps({
       }
       return { address: "192.168.1.20", interfaceName: "en0" };
     },
+    async checkReceiverReachable(options) {
+      calls.receiverChecks.push(options);
+      if (receiverCheckError) {
+        throw receiverCheckError;
+      }
+    },
     async createSessionDirectory(root, id) {
       return path.join(root, id);
     },
@@ -111,7 +120,8 @@ export function createFakeDeps({
     async waitForPlaylist() {
       return playlistReady;
     },
-    createAirPlayClient() {
+    createAirPlayClient(options) {
+      calls.clients.push(options);
       return {
         async serverInfo() {
           return { model: "AppleTV3,2", name: "Living Room" };

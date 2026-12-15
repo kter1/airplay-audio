@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- **A start no longer ends the current cast for a receiver that is off.** The backend checks that the receiver accepts a connection on its AirPlay port (3 s limit) before replacing anything, and answers `502 receiver_unreachable` otherwise.
+- **Multi-homed senders work with the simulator.** AirPlay requests now leave from the address the media is served on, so they match the stream's URL even when the operating system would pick another source address.
+- **The simulator's `--play` no longer lets ffplay fetch URLs.** It pipes the segments the simulator already fetched and checked into ffplay, which is limited to reading that pipe. Before, ffplay fetched the playlist itself and followed its segment URLs to any server.
+
 ## 0.2.0
 
 ### Fixed
