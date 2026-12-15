@@ -54,3 +54,9 @@ test("isAllowedHost accepts only the local backend address", () => {
   assert.equal(isAllowedHost("127.0.0.1", 8090), false);
   assert.equal(isAllowedHost(undefined, 8090), false);
 });
+
+test("isAllowedHost accepts an omitted port only on port 80", () => {
+  assert.equal(isAllowedHost("127.0.0.1", 80), true);
+  assert.equal(isAllowedHost("localhost:80", 80), true);
+  assert.equal(isAllowedHost("attacker.example", 80), false);
+});

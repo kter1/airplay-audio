@@ -86,7 +86,10 @@ export function isAllowedHost(hostHeader, port) {
     return false;
   }
 
-  return [`127.0.0.1:${port}`, `localhost:${port}`].includes(hostHeader.toLowerCase());
+  // Clients leave the port out of the Host header when it is HTTP's default, 80.
+  const suffixes = port === 80 ? ["", ":80"] : [`:${port}`];
+  const host = hostHeader.toLowerCase();
+  return suffixes.some((suffix) => host === `127.0.0.1${suffix}` || host === `localhost${suffix}`);
 }
 
 export function validateSessionToken(token) {
