@@ -3,6 +3,7 @@ import test from "node:test";
 
 import {
   ensureJsonRequest,
+  isAllowedHost,
   isLoopbackAddress,
   parseIpv4,
   validateReceiverIp,
@@ -41,4 +42,15 @@ test("session token and id validators enforce expected shape", () => {
   assert.equal(validateSessionId("A".repeat(24)), false);
   assert.equal(validateSessionToken("b".repeat(48)), true);
   assert.equal(validateSessionToken("1".repeat(47)), false);
+});
+
+test("isAllowedHost accepts only the local backend address", () => {
+  assert.equal(isAllowedHost("127.0.0.1:8090", 8090), true);
+  assert.equal(isAllowedHost("localhost:8090", 8090), true);
+  assert.equal(isAllowedHost("LOCALHOST:8090", 8090), true);
+  assert.equal(isAllowedHost("attacker.example:8090", 8090), false);
+  assert.equal(isAllowedHost("127.0.0.1.attacker.example:8090", 8090), false);
+  assert.equal(isAllowedHost("127.0.0.1:9999", 8090), false);
+  assert.equal(isAllowedHost("127.0.0.1", 8090), false);
+  assert.equal(isAllowedHost(undefined, 8090), false);
 });

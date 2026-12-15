@@ -11,6 +11,7 @@ import { createSessionDirectory, removeSessionDirectory, startFfmpegPipeline } f
 import { initiatePlayback } from "./playback-adapter.js";
 import {
   ensureJsonRequest,
+  isAllowedHost,
   isLoopbackAddress,
   validateReceiverIp,
   validateSessionId,
@@ -27,6 +28,15 @@ const fastify = Fastify({
 await fastify.register(websocket, {
   options: {
     maxPayload: config.maxWsMessageBytes
+  }
+});
+
+fastify.addHook("onRequest", async (request, reply) => {
+  if (!isAllowedHost(request.headers.host, config.backendPort)) {
+    return reply.code(403).send({
+      error: "forbidden",
+      message: "Host header must be the local backend address"
+    });
   }
 });
 

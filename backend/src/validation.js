@@ -76,6 +76,19 @@ export function isLoopbackAddress(address) {
   return ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(address);
 }
 
+/**
+ * A website can point its own domain at 127.0.0.1 (DNS rebinding) and then reach
+ * this server from the visitor's browser. Its requests still carry that domain in
+ * the Host header, so only the server's own local names are accepted.
+ */
+export function isAllowedHost(hostHeader, port) {
+  if (typeof hostHeader !== "string") {
+    return false;
+  }
+
+  return [`127.0.0.1:${port}`, `localhost:${port}`].includes(hostHeader.toLowerCase());
+}
+
 export function validateSessionToken(token) {
   return typeof token === "string" && /^[a-f0-9]{48}$/.test(token);
 }

@@ -19,6 +19,7 @@ Local-first, security-hardened prototype for exploring browser-to-device audio s
 ## Security Posture
 
 - Backend binds only to `127.0.0.1` (no LAN-exposed control plane).
+- Requests whose `Host` header is not the local backend address are refused, which blocks DNS rebinding from websites.
 - Session-scoped nonce/token required for both stream ingress and stop operations.
 - Receiver input is validated to RFC1918 private IPv4 ranges only.
 - ffmpeg is executed via argument arrays (`spawn` with `shell: false`).
