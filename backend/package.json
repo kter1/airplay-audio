@@ -1,15 +1,19 @@
 {
   "name": "airplay-audio-backend",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
-  "description": "Local-only streaming backend for AirPlay Audio prototype",
+  "description": "Loopback control plane and LAN media plane that turn Chrome tab audio into HLS for AirPlay receivers",
+  "license": "MIT",
   "engines": {
     "node": ">=22"
   },
   "scripts": {
     "start": "node src/server.js",
-    "test": "node --test"
+    "start:demo": "ALLOW_LOOPBACK_RECEIVER=1 AIRPLAY_PORT=7070 node src/server.js",
+    "simulator": "node tools/receiver-simulator.js",
+    "test": "node --test \"test/**/*.test.js\"",
+    "test:coverage": "node --test --experimental-test-coverage --test-coverage-include=\"src/**\" --test-coverage-include=\"tools/**\" --test-coverage-lines=85 --test-coverage-branches=75 \"test/**/*.test.js\""
   },
   "dependencies": {
     "@fastify/websocket": "11.2.0",

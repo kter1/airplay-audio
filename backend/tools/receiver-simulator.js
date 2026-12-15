@@ -1,0 +1,334 @@
+#!/usr/bin/env node
+/**
+ * A stand-in AirPlay 1 receiver for development and end-to-end tests.
+ *
+ * It implements the slice of the receiver HTTP API the backend uses (/server-info,
+ * /play, /playback-info, /stop) and, like a real receiver, pulls the HLS playlist and
+ * segments it is told to play. With --play it also hands the stream to ffplay so you
+ * can hear it, which makes the whole pipeline demoable without an Apple TV.
+ *
+ *   node tools/receiver-simulator.js [--host 127.0.0.1] [--port 7070] [--play]
+ */
+import http from "node:http";
+import { spawn } from "node:child_process";
+import { pathToFileURL } from "node:url";
+import { parseArgs } from "node:util";
+
+export const SIMULATOR_MODEL = "AirPlaySimulator1,1";
+const MAX_BODY_BYTES = 16 * 1024;
+const MAX_RECORDED_REQUESTS = 50;
+
+function escapeXml(text) {
+  return String(text).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+}
+
+export function toPlist(dict) {
+  const entries = Object.entries(dict).map(([key, value]) => {
+    let node;
+    if (typeof value === "boolean") {
+      node = value ? "<true/>" : "<false/>";
+    } else if (Number.isInteger(value)) {
+      node = `<integer>${value}</integer>`;
+    } else if (typeof value === "number") {
+      node = `<real>${value}</real>`;
+    } else {
+      node = `<string>${escapeXml(value)}</string>`;
+    }
+    return `  <key>${escapeXml(key)}</key>\n  ${node}`;
+  });
+  return [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
+    '<plist version="1.0">',
+    "<dict>",
+    ...entries,
+    "</dict>",
+    "</plist>",
+    ""
+  ].join("\n");
+}
+
+/** Parses the "Key: value" lines of a text/parameters body. */
+export function parseTextParameters(body) {
+  const params = {};
+  for (const line of body.split(/\r?\n/)) {
+    const separator = line.indexOf(":");
+    if (separator > 0) {
+      params[line.slice(0, separator).trim()] = line.slice(separator + 1).trim();
+    }
+  }
+  return params;
+}
+
+/** Extracts segment URLs (resolved against the playlist URL) and durations. */
+export function parsePlaylist(text, playlistUrl) {
+  const segments = [];
+  let pendingDuration = 0;
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (line.startsWith("#EXTINF:")) {
+      pendingDuration = Number.parseFloat(line.slice("#EXTINF:".length)) || 0;
+    } else if (line && !line.startsWith("#")) {
+      segments.push({ url: new URL(line, playlistUrl).toString(), duration: pendingDuration });
+      pendingDuration = 0;
+    }
+  }
+  return segments;
+}
+
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    req.on("data", (chunk) => {
+      size += chunk.length;
+      if (size > MAX_BODY_BYTES) {
+        reject(new Error("request body too large"));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+    req.on("error", reject);
+  });
+}
+
+export function createReceiverSimulator({
+  host = "127.0.0.1",
+  port = 7070,
+  fetchIntervalMs = 1_000,
+  playStatus = 200,
+  log = () => {},
+  onPlay = () => {},
+  onStop = () => {}
+} = {}) {
+  const state = {
+    sessionId: null,
+    contentUrl: null,
+    playing: false,
+    playlistFetches: 0,
+    segmentsFetched: 0,
+    bytesFetched: 0,
+    position: 0,
+    lastError: null,
+    requests: []
+  };
+  const fetchedSegments = new Set();
+  let fetchTimer = null;
+  let server = null;
+
+  async function pullStream() {
+    if (!state.playing) {
+      return;
+    }
+    try {
+      const response = await fetch(state.contentUrl, { signal: AbortSignal.timeout(3_000) });
+      if (!response.ok) {
+        throw new Error(`playlist answered HTTP ${response.status}`);
+      }
+      state.playlistFetches += 1;
+      for (const segment of parsePlaylist(await response.text(), state.contentUrl)) {
+        if (!state.playing || fetchedSegments.has(segment.url)) {
+          continue;
+        }
+        const segmentResponse = await fetch(segment.url, { signal: AbortSignal.timeout(3_000) });
+        if (!segmentResponse.ok) {
+          throw new Error(`segment answered HTTP ${segmentResponse.status}`);
+        }
+        const bytes = (await segmentResponse.arrayBuffer()).byteLength;
+        fetchedSegments.add(segment.url);
+        state.segmentsFetched += 1;
+        state.bytesFetched += bytes;
+        state.position += segment.duration;
+        log(`received ${segment.url.split("/").pop()} (${(bytes / 1024).toFixed(1)} KiB, ${segment.duration.toFixed(1)} s)`);
+      }
+      state.lastError = null;
+    } catch (error) {
+      state.lastError = error.message;
+      log(`fetch error: ${error.message}`);
+    }
+    if (state.playing) {
+      fetchTimer = setTimeout(pullStream, fetchIntervalMs);
+    }
+  }
+
+  function stopPlayback() {
+    state.playing = false;
+    clearTimeout(fetchTimer);
+  }
+
+  function reply(res, status, body = "", contentType = "text/plain; charset=utf-8") {
+    res.writeHead(status, { "content-type": contentType, "content-length": Buffer.byteLength(body) });
+    res.end(body);
+  }
+
+  async function handle(req, res) {
+    state.requests.push({
+      method: req.method,
+      url: req.url,
+      sessionId: req.headers["x-apple-session-id"] ?? null,
+      userAgent: req.headers["user-agent"] ?? null,
+      contentType: req.headers["content-type"] ?? null
+    });
+    if (state.requests.length > MAX_RECORDED_REQUESTS) {
+      state.requests.shift();
+    }
+
+    const route = `${req.method} ${req.url}`;
+    if (route === "GET /server-info") {
+      reply(
+        res,
+        200,
+        toPlist({
+          deviceid: "58:55:CA:00:00:01",
+          features: 0x39f7,
+          model: SIMULATOR_MODEL,
+          name: "AirPlay Simulator",
+          protovers: "1.0",
+          srcvers: "150.33"
+        }),
+        "text/x-apple-plist+xml"
+      );
+      return;
+    }
+
+    if (route === "POST /play") {
+      const body = await readBody(req);
+      if (playStatus !== 200) {
+        reply(res, playStatus);
+        return;
+      }
+      if (!req.headers["content-type"]?.startsWith("text/parameters")) {
+        reply(res, 400, "expected text/parameters\n");
+        return;
+      }
+      const contentUrl = parseTextParameters(body)["Content-Location"];
+      if (!contentUrl?.startsWith("http://")) {
+        reply(res, 400, "missing Content-Location\n");
+        return;
+      }
+      stopPlayback();
+      fetchedSegments.clear();
+      Object.assign(state, {
+        sessionId: req.headers["x-apple-session-id"] ?? null,
+        contentUrl,
+        playing: true,
+        position: 0,
+        lastError: null
+      });
+      log(`play ${contentUrl}`);
+      onPlay(contentUrl);
+      reply(res, 200);
+      void pullStream();
+      return;
+    }
+
+    if (route === "GET /playback-info") {
+      const ready = state.playing && state.segmentsFetched > 0;
+      reply(
+        res,
+        200,
+        toPlist({
+          duration: 0,
+          position: state.position,
+          rate: ready ? 1 : 0,
+          readyToPlay: ready,
+          playbackBufferEmpty: !ready
+        }),
+        "text/x-apple-plist+xml"
+      );
+      return;
+    }
+
+    if (route === "POST /stop") {
+      await readBody(req);
+      if (state.playing) {
+        log("stop");
+        onStop();
+      }
+      stopPlayback();
+      reply(res, 200);
+      return;
+    }
+
+    reply(res, 404);
+  }
+
+  return {
+    state,
+    get port() {
+      return server?.address()?.port ?? port;
+    },
+    async listen() {
+      server = http.createServer((req, res) => {
+        handle(req, res).catch(() => reply(res, 500));
+      });
+      await new Promise((resolve, reject) => {
+        server.once("error", reject);
+        server.listen({ host, port }, resolve);
+      });
+      return this;
+    },
+    async close() {
+      stopPlayback();
+      if (server) {
+        server.closeAllConnections();
+        await new Promise((resolve) => server.close(() => resolve()));
+      }
+    }
+  };
+}
+
+async function main() {
+  const { values } = parseArgs({
+    options: {
+      host: { type: "string", default: "127.0.0.1" },
+      port: { type: "string", default: "7070" },
+      play: { type: "boolean", default: false }
+    }
+  });
+
+  let player = null;
+  const stopPlayer = () => {
+    player?.kill("SIGTERM");
+    player = null;
+  };
+
+  const simulator = createReceiverSimulator({
+    host: values.host,
+    port: Number(values.port),
+    log: (message) => console.log(`[simulator] ${message}`),
+    onPlay: (url) => {
+      if (!values.play) {
+        return;
+      }
+      stopPlayer();
+      player = spawn("ffplay", ["-nodisp", "-autoexit", "-loglevel", "error", url], { stdio: "inherit" });
+      player.on("error", (error) => {
+        console.error(`[simulator] could not start ffplay (${error.message}); install ffmpeg to hear audio`);
+      });
+    },
+    onStop: stopPlayer
+  });
+
+  await simulator.listen();
+  console.log(`[simulator] AirPlay receiver simulator listening on http://${values.host}:${simulator.port}`);
+  const backendCommand =
+    simulator.port === 7070
+      ? "npm run backend:demo"
+      : `ALLOW_LOOPBACK_RECEIVER=1 AIRPLAY_PORT=${simulator.port} npm run backend:start`;
+  console.log(`[simulator] start the backend with: ${backendCommand}`);
+  console.log("[simulator] then cast to receiver IP 127.0.0.1 from the extension");
+
+  for (const signal of ["SIGINT", "SIGTERM"]) {
+    process.once(signal, () => {
+      stopPlayer();
+      void simulator.close().then(() => process.exit(0));
+    });
+  }
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
+  await main();
+}

@@ -1,4 +1,7 @@
+import crypto from "node:crypto";
+
 const IPV4_SEGMENT_COUNT = 4;
+const LOOPBACK_RECEIVER = "127.0.0.1";
 
 export function parseIpv4(ip) {
   if (typeof ip !== "string") {
@@ -17,6 +20,7 @@ export function parseIpv4(ip) {
       return null;
     }
 
+    // Leading zeros are rejected because some parsers read them as octal.
     if (segment.length > 1 && segment.startsWith("0")) {
       return null;
     }
@@ -44,10 +48,19 @@ export function isPrivateIpv4(octets) {
   );
 }
 
-export function validateReceiverIp(receiverIp) {
+/**
+ * Receivers must be on the private LAN. `allowLoopback` exists only for the local
+ * receiver simulator and is off unless ALLOW_LOOPBACK_RECEIVER is set.
+ */
+export function validateReceiverIp(receiverIp, { allowLoopback = false } = {}) {
   const octets = parseIpv4(receiverIp);
   if (!octets) {
     return { valid: false, reason: "receiverIp must be a valid IPv4 address" };
+  }
+
+  const normalized = octets.join(".");
+  if (allowLoopback && normalized === LOOPBACK_RECEIVER) {
+    return { valid: true, normalized };
   }
 
   if (!isPrivateIpv4(octets)) {
@@ -57,7 +70,7 @@ export function validateReceiverIp(receiverIp) {
     };
   }
 
-  return { valid: true, normalized: octets.join(".") };
+  return { valid: true, normalized };
 }
 
 export function ensureJsonRequest(contentTypeHeader) {
@@ -76,12 +89,20 @@ export function isLoopbackAddress(address) {
   return ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(address);
 }
 
+/** Strips the IPv4-mapped IPv6 prefix Node reports for dual-stack sockets. */
+export function normalizeRemoteAddress(address) {
+  if (typeof address !== "string") {
+    return null;
+  }
+  return address.startsWith("::ffff:") ? address.slice("::ffff:".length) : address;
+}
+
 /**
  * A website can point its own domain at 127.0.0.1 (DNS rebinding) and then reach
  * this server from the visitor's browser. Its requests still carry that domain in
  * the Host header, so only the server's own local names are accepted.
  */
-export function isAllowedHost(hostHeader, port) {
+export function isAllowedHost(hostHeader, port, allowedNames = ["127.0.0.1", "localhost"]) {
   if (typeof hostHeader !== "string") {
     return false;
   }
@@ -89,7 +110,20 @@ export function isAllowedHost(hostHeader, port) {
   // Clients leave the port out of the Host header when it is HTTP's default, 80.
   const suffixes = port === 80 ? ["", ":80"] : [`:${port}`];
   const host = hostHeader.toLowerCase();
-  return suffixes.some((suffix) => host === `127.0.0.1${suffix}` || host === `localhost${suffix}`);
+  return suffixes.some((suffix) => allowedNames.some((name) => host === `${name}${suffix}`));
+}
+
+/**
+ * Browsers attach an Origin header to cross-origin fetches and to every WebSocket
+ * handshake. Only the extension (chrome-extension://<32 a-p chars>) is a legitimate
+ * browser caller; requests without an Origin come from non-browser local tools.
+ * This blocks cross-site WebSocket hijacking, which CORS does not cover.
+ */
+export function isAllowedOrigin(originHeader) {
+  if (originHeader === undefined) {
+    return true;
+  }
+  return typeof originHeader === "string" && /^chrome-extension:\/\/[a-p]{32}$/.test(originHeader);
 }
 
 export function validateSessionToken(token) {
@@ -98,4 +132,37 @@ export function validateSessionToken(token) {
 
 export function validateSessionId(sessionId) {
   return typeof sessionId === "string" && /^[a-f0-9]{24}$/.test(sessionId);
+}
+
+/** Constant-time comparison so response timing does not leak how much of a token matched. */
+export function tokensMatch(expected, provided) {
+  if (typeof expected !== "string" || typeof provided !== "string") {
+    return false;
+  }
+  const expectedBuffer = Buffer.from(expected);
+  const providedBuffer = Buffer.from(provided);
+  if (expectedBuffer.length !== providedBuffer.length) {
+    return false;
+  }
+  return crypto.timingSafeEqual(expectedBuffer, providedBuffer);
+}
+
+export const WS_PROTOCOL = "airplay-audio.v1";
+const WS_TOKEN_PREFIX = "token.";
+
+/**
+ * Browsers cannot set headers on a WebSocket handshake, so the session token travels
+ * as a second subprotocol ("airplay-audio.v1, token.<hex>") instead of in the URL,
+ * where it would end up in request logs.
+ */
+export function parseWsProtocols(protocolHeader) {
+  if (typeof protocolHeader !== "string") {
+    return { versionOk: false, token: null };
+  }
+  const offered = protocolHeader.split(",").map((value) => value.trim());
+  const tokenEntry = offered.find((value) => value.startsWith(WS_TOKEN_PREFIX));
+  return {
+    versionOk: offered.includes(WS_PROTOCOL),
+    token: tokenEntry ? tokenEntry.slice(WS_TOKEN_PREFIX.length) : null
+  };
 }
