@@ -9,6 +9,9 @@
 - **Casting no longer stops when the popup closes.** Capture moved to an MV3 offscreen document.
 - **The backend no longer crashes when ffmpeg dies mid-stream** (unhandled `EPIPE` and spawn errors).
 - **Teardown is idempotent and reentrancy-safe.** It also tells the receiver to stop and closes the WebSocket with a reason.
+- **Cancelling works at every step of a start.** A cancelled start can no longer resume, and two starts at once no longer break each other.
+- **Lost connections are handled.** A receiver that hangs up mid-answer is reported instead of stalling the session, every AirPlay request has a firm time limit, and interrupted downloads no longer leave files open.
+- **Sessions hand over cleanly.** A new session, and backend shutdown, wait for the previous session's cleanup, and a start that cannot reach its receiver leaves the current cast running.
 - **The secret scanner detects real credential formats.** Its only patterns had been literals copied from another project.
 - **The policy check flags fewer false positives.** It no longer flags `RegExp.prototype.exec`, and its failure output prints line breaks instead of a literal `\n`.
 - **Correct icons.** The icons are square PNGs instead of a resized 1200×630 JPEG.
@@ -18,7 +21,7 @@
 - The session token travels in the WebSocket subprotocol instead of the URL, and is compared in constant time.
 - Live session state pushed to the extension over the WebSocket, and a redesigned popup with light and dark themes.
 - A receiver simulator (`npm run simulator`) and a simulator mode for the backend (`npm run backend:demo`).
-- Unit, integration, real-ffmpeg end-to-end, and real-Chromium tests (89 in total), with coverage thresholds.
+- Unit, integration, real-ffmpeg end-to-end, and real-Chromium tests (113 in total), with coverage thresholds.
 - ESLint, a Node 22/24 CI matrix, and a browser CI job that uploads popup screenshots.
 - A strict extension CSP and manifest policy checks.
 

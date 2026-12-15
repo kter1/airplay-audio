@@ -7,7 +7,7 @@
 **Cast a Chrome tab's sound to an AirPlay receiver, through a local backend built as if it has an attack surface (because it does).**
 
 [![CI](https://github.com/kter1/airplay-audio/actions/workflows/ci.yml/badge.svg)](https://github.com/kter1/airplay-audio/actions/workflows/ci.yml)
-![Node.js 22+](https://img.shields.io/badge/node-%E2%89%A522-339933?logo=nodedotjs&logoColor=white)
+![Node.js 22.13+](https://img.shields.io/badge/node-%E2%89%A522.13-339933?logo=nodedotjs&logoColor=white)
 ![Chrome MV3](https://img.shields.io/badge/chrome-manifest%20v3-4285F4?logo=googlechrome&logoColor=white)
 ![Coverage gate](https://img.shields.io/badge/coverage%20gate-85%25%20lines-2b9348)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
@@ -42,7 +42,7 @@ Chrome tab ──tab capture──▶ extension ──WebSocket──▶ local b
   - CI policy checks that fail the build if any of these regress.
 - **A real protocol client.** It speaks the AirPlay 1 HTTP media API: `POST /play` with a `text/parameters` body, `/playback-info` polling, and `/stop`. It uses one persistent connection, because receivers tie a playback session to the connection that started it. It waits for three HLS segments before asking the receiver to play, following [RFC 8216 §6.3.3](https://www.rfc-editor.org/rfc/rfc8216#section-6.3.3).
 - **Tested end to end, for real:**
-  - 89 tests across unit, integration (`fastify.inject`), and end-to-end levels.
+  - 113 tests across unit, integration (`fastify.inject`), and end-to-end levels.
   - The backend end-to-end test streams a real Opus tone through ffmpeg. It then decodes a segment the receiver pulled and asserts the segment is audible, not silence.
   - The browser test loads the extension into Chromium and casts a tab.
   - 93% line coverage, with thresholds enforced in CI.
@@ -82,7 +82,7 @@ sequenceDiagram
 
 ## Quick start
 
-**Requirements:** Node.js 22+, [ffmpeg](https://ffmpeg.org/download.html), Chrome 116+, macOS or Linux.
+**Requirements:** Node.js 22.13+ (or 24+), [ffmpeg](https://ffmpeg.org/download.html), Chrome 116+, macOS or Linux.
 
 ```bash
 git clone https://github.com/kter1/airplay-audio.git
@@ -124,9 +124,9 @@ Enter the receiver's IP address (on an Apple TV: **Settings → Network**) and c
 | `npm run lint` | ESLint over the backend, extension, scripts and tests |
 | `npm run scan:secrets` | Credential-pattern scan of every tracked text file |
 | `npm run scan:policy` | Security invariants: no `innerHTML`/`eval`/shell exec, no wildcard binds, pinned manifest permissions and CSP |
-| `npm run ci:verify` | Everything CI runs, in one command |
+| `npm run ci:verify` | Lint, scans, extension and script tests, backend coverage and the dependency audit |
 
-CI runs the main gates on Node 22 and 24, plus a separate job that tests the extension in real Chromium and uploads the screenshots above as build artifacts.
+CI runs `ci:verify` on Node 22 and 24 and checks that installing leaves the lockfiles unchanged. A separate job runs `test:browser` and uploads the screenshots above as build artifacts.
 
 ## Project structure
 
@@ -155,7 +155,7 @@ The backend is configured with environment variables. It validates them at start
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `BACKEND_PORT` | `8090` | Control plane port (always bound to `127.0.0.1`) |
+| `BACKEND_PORT` | `8090` | Control plane port (always bound to `127.0.0.1`). The extension only connects to `8090`, so change this only when using the API directly |
 | `MEDIA_PORT` | `8091` | Media plane port, bound to the LAN interface for each session |
 | `MEDIA_HOST` | auto | Pin the media plane to one private address on a multi-homed machine |
 | `AIRPLAY_PORT` | `7000` | Receiver's AirPlay HTTP port |

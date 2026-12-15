@@ -84,3 +84,13 @@ test("manifest policy pins permissions, hosts and CSP", () => {
     assert.ok(problems.some((problem) => pattern.test(problem)), `expected a problem matching ${pattern}`);
   }
 });
+
+test("a repeated CSP directive cannot hide the one browsers use", () => {
+  const manifest = JSON.parse(fs.readFileSync("extension/manifest.json", "utf8"));
+  const csp = manifest.content_security_policy.extension_pages;
+  for (const hidden of ["script-src 'self' 'unsafe-eval'", "Connect-Src https://example.com"]) {
+    const problems = checkManifest({ ...manifest, content_security_policy: { extension_pages: `${hidden}; ${csp}` } });
+    assert.ok(problems.some((problem) => /must not repeat/.test(problem)), hidden);
+    assert.equal(problems.length, 2, "the first copy is also checked against the policy");
+  }
+});

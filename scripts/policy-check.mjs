@@ -58,13 +58,20 @@ export function checkManifest(manifest) {
   }
 
   const csp = manifest.content_security_policy?.extension_pages ?? "";
-  const directives = Object.fromEntries(
-    csp
-      .split(";")
-      .map((directive) => directive.trim().split(/\s+/))
-      .filter(([name]) => name)
-      .map(([name, ...values]) => [name, values])
-  );
+  const directives = {};
+  for (const directive of csp.split(";")) {
+    const [rawName, ...values] = directive.trim().split(/\s+/);
+    const name = rawName.toLowerCase();
+    if (!name) {
+      continue;
+    }
+    // Browsers use the first copy of a directive and ignore the rest.
+    if (Object.hasOwn(directives, name)) {
+      problems.push(`extension CSP must not repeat ${name}`);
+      continue;
+    }
+    directives[name] = values;
+  }
   if (!sameList(directives["script-src"], ["'self'"])) {
     problems.push("extension CSP script-src must be 'self' only");
   }
