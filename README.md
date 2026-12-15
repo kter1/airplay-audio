@@ -42,7 +42,7 @@ Chrome tab ──tab capture──▶ extension ──WebSocket──▶ local b
   - CI policy checks that fail the build if any of these regress.
 - **A real protocol client.** It speaks the AirPlay 1 HTTP media API: `POST /play` with a `text/parameters` body, `/playback-info` polling, and `/stop`. It uses one persistent connection, because receivers tie a playback session to the connection that started it. It waits for three HLS segments before asking the receiver to play, following [RFC 8216 §6.3.3](https://www.rfc-editor.org/rfc/rfc8216#section-6.3.3).
 - **Tested end to end, for real:**
-  - 113 tests across unit, integration (`fastify.inject`), and end-to-end levels.
+  - 118 tests across unit, integration (`fastify.inject`), and end-to-end levels.
   - The backend end-to-end test streams a real Opus tone through ffmpeg. It then decodes a segment the receiver pulled and asserts the segment is audible, not silence.
   - The browser test loads the extension into Chromium and casts a tab.
   - 93% line coverage, with thresholds enforced in CI.

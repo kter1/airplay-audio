@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import { EventEmitter } from "node:events";
 
-import { createAirPlayClient } from "./airplay-client.js";
+import { checkReceiverReachable, createAirPlayClient } from "./airplay-client.js";
 import { startMediaServer } from "./media-server.js";
 import { selectMediaHost } from "./network.js";
 import {
@@ -33,9 +33,11 @@ export class SessionError extends Error {
 
 const MIN_SEGMENTS_BEFORE_PLAY = 3;
 const RECEIVER_FAILURE_LIMIT = 3;
+const RECEIVER_CHECK_TIMEOUT_MS = 3_000;
 const IDLE_CHECK_INTERVAL_MS = 2_000;
 
 const defaultDeps = Object.freeze({
+  checkReceiverReachable,
   createAirPlayClient,
   createSessionDirectory,
   removeSessionDirectory,
@@ -177,6 +179,18 @@ export class SessionManager extends EventEmitter {
     } catch (error) {
       throw new SessionError(409, "no_route_to_receiver", error.message);
     }
+    // A route is not enough: a receiver that is off would otherwise fail only once audio
+    // has buffered, after the current cast was already ended for it.
+    try {
+      await this.#deps.checkReceiverReachable({
+        host: receiverIp,
+        port: config.airplayPort,
+        localAddress: mediaHost.address,
+        timeoutMs: RECEIVER_CHECK_TIMEOUT_MS
+      });
+    } catch (error) {
+      throw new SessionError(502, "receiver_unreachable", error.message);
+    }
 
     if (this.#active) {
       void this.#teardown(this.#active, "replaced-by-new-session");
@@ -224,7 +238,11 @@ export class SessionManager extends EventEmitter {
         sessionDir: session.sessionDir,
         logger: this.#logger
       });
-      session.airplay = this.#deps.createAirPlayClient({ host: receiverIp, port: config.airplayPort });
+      session.airplay = this.#deps.createAirPlayClient({
+        host: receiverIp,
+        port: config.airplayPort,
+        localAddress: mediaHost.address
+      });
     } catch (error) {
       session.ended = true;
       this.#teardowns.set(session, Promise.resolve());
