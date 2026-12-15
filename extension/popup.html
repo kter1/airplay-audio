@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="color-scheme" content="light dark">
+  <title>AirPlay Audio</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header class="header">
+    <img class="logo" src="icons/icon48.png" alt="" width="32" height="32">
+    <div>
+      <h1>AirPlay Audio</h1>
+      <p class="subtitle">Cast this tab's sound to an AirPlay receiver</p>
+    </div>
+  </header>
+
+  <section class="status" id="status" data-tone="idle" role="status" aria-live="polite">
+    <span class="status-dot" aria-hidden="true"></span>
+    <span class="status-text">
+      <strong id="status-label">Ready</strong>
+      <span id="status-detail"></span>
+    </span>
+  </section>
+
+  <form id="cast-form" novalidate>
+    <label for="receiver-ip">Receiver IP address</label>
+    <input id="receiver-ip" name="receiverIp" type="text" inputmode="decimal" autocomplete="off"
+           spellcheck="false" placeholder="192.168.1.105" aria-describedby="field-hint">
+    <p id="field-hint" class="hint">Private LAN address of your Apple TV or AirPlay receiver.</p>
+    <button id="primary" type="submit" class="button" data-variant="start">Cast this tab</button>
+  </form>
+
+  <dl id="details" class="details" hidden>
+    <div><dt>Receiver</dt><dd id="detail-receiver">—</dd></div>
+    <div><dt>Stream</dt><dd id="detail-stream">—</dd></div>
+    <div><dt>Sent</dt><dd id="detail-sent">—</dd></div>
+    <div><dt>Elapsed</dt><dd id="detail-elapsed">—</dd></div>
+  </dl>
+
+  <footer class="footer">
+    <span class="backend" id="backend" data-health="unknown">
+      <span class="backend-dot" aria-hidden="true"></span>
+      <span id="backend-text">Checking backend…</span>
+    </span>
+  </footer>
+
+  <script type="module" src="popup.js"></script>
+</body>
+</html>
