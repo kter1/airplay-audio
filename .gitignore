@@ -1,11 +1,17 @@
+# Secrets and local environment
 .env
 .env.*
 *.env
 .envrc
 .direnv/
 
-backend/node_modules/
+# Dependencies and build output
+node_modules/
 backend/runtime/
 backend/.coverage/
+coverage/
+
+# Logs and OS files
 *.log
 .DS_Store
+screenshots/

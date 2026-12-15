@@ -1,15 +1,34 @@
 {
-  "name": "airplay-audio-prototype",
-  "version": "0.1.0",
+  "name": "airplay-audio",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
+  "description": "Cast a Chrome tab's audio to an AirPlay receiver through a security-hardened local backend",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "backend:start": "npm --prefix backend run start",
+    "backend:demo": "npm --prefix backend run start:demo",
+    "simulator": "npm --prefix backend run simulator --",
+    "test": "npm run test:extension && npm run backend:test",
+    "test:extension": "node --test \"test/*.test.mjs\"",
+    "test:browser": "node --test \"test/browser/*.test.mjs\"",
     "backend:test": "npm --prefix backend test",
+    "backend:coverage": "npm --prefix backend run test:coverage",
+    "docs:screenshots": "CAPTURE_SCREENSHOTS=docs/images node --test \"test/browser/*.test.mjs\"",
+    "lint": "eslint .",
     "check:tracked-env": "node scripts/check-tracked-env.mjs",
     "scan:secrets": "node scripts/secret-scan.mjs",
     "scan:policy": "node scripts/policy-check.mjs",
     "security:audit": "npm --prefix backend audit --audit-level=high --omit=dev",
-    "ci:verify": "npm run check:tracked-env && npm run scan:secrets && npm run scan:policy && npm run backend:test && npm run security:audit"
+    "ci:verify": "npm run lint && npm run check:tracked-env && npm run scan:secrets && npm run scan:policy && npm run test:extension && npm run backend:coverage && npm run security:audit"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "eslint": "^10.17.0",
+    "globals": "^17.15.0",
+    "playwright": "1.63.0"
   }
 }
