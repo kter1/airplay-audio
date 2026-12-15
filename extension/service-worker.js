@@ -59,7 +59,12 @@ async function ensureOffscreenDocument() {
 
 async function closeOffscreenDocument() {
   if (await hasOffscreenDocument()) {
-    await chrome.offscreen.closeDocument();
+    await chrome.offscreen.closeDocument().catch(async (error) => {
+      // Fine if another caller closed it first.
+      if (await hasOffscreenDocument()) {
+        throw error;
+      }
+    });
   }
 }
 
@@ -71,22 +76,39 @@ async function startCast({ tabId, receiverIp }) {
   if (!Number.isInteger(tabId)) {
     return { ok: false, error: "No tab to cast." };
   }
-  if (isActivePhase((await readState()).phase)) {
+
+  // Check and reserve in one queued step, so two starts can never both see an idle state.
+  const startId = crypto.randomUUID();
+  const reserved = await updateState((state) =>
+    isActivePhase(state.phase)
+      ? state
+      : {
+          ...IDLE_STATE,
+          phase: Phase.STARTING,
+          startId,
+          receiverIp: validation.normalized,
+          tabId,
+          startedAt: Date.now()
+        }
+  );
+  if (reserved.startId !== startId) {
     return { ok: false, error: "Already casting. Stop the current cast first." };
   }
 
-  await updateState(() => ({
-    ...IDLE_STATE,
-    phase: Phase.STARTING,
-    receiverIp: validation.normalized,
-    tabId,
-    startedAt: Date.now()
-  }));
+  // False once the user cancels, or if a later cast has taken over.
+  const isCurrent = (state) => state.startId === startId && state.phase === Phase.STARTING;
+  const checkNotCancelled = async () => {
+    if (!isCurrent(await readState())) {
+      throw new Error("Casting was cancelled.");
+    }
+  };
 
   try {
     // Valid because opening the popup on this tab invoked the extension for it.
     const streamId = await chrome.tabCapture.getMediaStreamId({ targetTabId: tabId });
+    await checkNotCancelled();
     await ensureOffscreenDocument();
+    await checkNotCancelled();
     const reply = await chrome.runtime.sendMessage({
       target: "offscreen",
       type: "start",
@@ -98,9 +120,16 @@ async function startCast({ tabId, receiverIp }) {
     }
     return { ok: true };
   } catch (error) {
-    await updateState((state) => ({ ...state, phase: Phase.ERROR, message: error.message }));
-    await closeOffscreenDocument();
-    return { ok: false, error: error.message };
+    let cancelled = false;
+    const next = await updateState((state) => {
+      cancelled = !isCurrent(state);
+      return cancelled ? state : { ...state, phase: Phase.ERROR, message: error.message };
+    });
+    // Leave the capture page alone if another cast is using it.
+    if (!isActivePhase(next.phase)) {
+      await closeOffscreenDocument();
+    }
+    return { ok: false, cancelled, error: error.message };
   }
 }
 

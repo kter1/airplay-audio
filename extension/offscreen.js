@@ -63,16 +63,9 @@ function openSocket({ sessionId, sessionToken }) {
   });
 }
 
-async function finish(cast, finalUpdate) {
-  if (cast.ended) {
-    return;
-  }
-  cast.ended = true;
-  if (current === cast) {
-    current = null;
-  }
+/** Releases whatever the cast holds right now. Safe to call again if it acquires more. */
+async function release(cast) {
   clearInterval(cast.progressTimer);
-
   if (cast.recorder && cast.recorder.state !== "inactive") {
     cast.recorder.stop();
   }
@@ -81,12 +74,25 @@ async function finish(cast, finalUpdate) {
   }
   // Stop through the API first so the backend records a clean "client-stop". If the
   // socket already closed, the backend has ended the session on its own.
-  if (cast.credentials && !cast.socketClosed) {
-    await callBackend("/session/stop", cast.credentials).catch(() => {});
+  const { credentials } = cast;
+  cast.credentials = null;
+  if (credentials && !cast.socketClosed) {
+    await callBackend("/session/stop", credentials).catch(() => {});
   }
   if (cast.socket && cast.socket.readyState <= WebSocket.OPEN) {
     cast.socket.close(1000, "client-stop");
   }
+}
+
+async function finish(cast, finalUpdate) {
+  if (cast.ended) {
+    return;
+  }
+  cast.ended = true;
+  if (current === cast) {
+    current = null;
+  }
+  await release(cast);
   if (finalUpdate) {
     report(finalUpdate);
   }
@@ -141,23 +147,37 @@ async function start({ streamId, receiverIp }) {
     lastSession: null,
     stream: null,
     socket: null,
-    recorder: null
+    recorder: null,
+    starting: null
   };
   current = cast;
+  cast.starting = begin(cast, { streamId, receiverIp });
+  await cast.starting;
+}
 
+function checkNotCancelled(cast) {
+  if (cast.ended) {
+    throw new Error("Casting was cancelled.");
+  }
+}
+
+async function begin(cast, { streamId, receiverIp }) {
   try {
     report({ phase: Phase.STARTING, message: "Starting a backend session" });
     const { sessionId, sessionToken, session } = await callBackend("/session/start", { receiverIp });
     cast.credentials = { sessionId, sessionToken };
     cast.lastSession = session;
+    checkNotCancelled(cast);
 
     report({ message: "Capturing tab audio" });
     cast.stream = await captureTab(streamId);
+    checkNotCancelled(cast);
     cast.stream.getAudioTracks()[0]?.addEventListener("ended", () => {
       void finish(cast, { phase: Phase.IDLE, message: "The tab stopped sharing audio." });
     });
 
     cast.socket = await openSocket(cast.credentials);
+    checkNotCancelled(cast);
     watchSocket(cast);
     cast.recorder = startRecorder(cast);
     cast.progressTimer = setInterval(() => report({ bytesSent: cast.bytesSent }), PROGRESS_INTERVAL_MS);
@@ -165,6 +185,8 @@ async function start({ streamId, receiverIp }) {
     report({ phase: Phase.CASTING, session, message: null });
   } catch (error) {
     await finish(cast, null);
+    // If the cast was cancelled while waiting, finish() ran before the last step completed.
+    await release(cast);
     throw error;
   }
 }
@@ -182,8 +204,14 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   }
   if (message.type === "stop") {
     const cast = current;
-    const done = cast ? finish(cast, { phase: Phase.IDLE, message: "Casting stopped." }) : Promise.resolve();
-    done.then(() => sendResponse({ ok: true }));
+    const stop = async () => {
+      if (cast) {
+        await finish(cast, { phase: Phase.IDLE, message: "Casting stopped." });
+        // A start that was still in progress has its own resources to release.
+        await cast.starting.catch(() => {});
+      }
+    };
+    stop().then(() => sendResponse({ ok: true }));
     return true;
   }
   return false;

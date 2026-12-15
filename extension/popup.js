@@ -107,7 +107,7 @@ async function onSubmit(event) {
 
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   const reply = await sendToWorker({ type: "start-cast", tabId: tab?.id, receiverIp: validation.normalized });
-  if (!reply?.ok && !isActivePhase(state.phase) && state.phase !== Phase.ERROR) {
+  if (!reply?.ok && !reply?.cancelled && !isActivePhase(state.phase) && state.phase !== Phase.ERROR) {
     showFieldError(reply?.error ?? "Could not start casting.");
   }
 }
@@ -118,13 +118,19 @@ async function init() {
     elements.input.value = receiverIp;
   }
 
+  let updatedSinceOpen = false;
   chrome.storage.session.onChanged.addListener((changes) => {
     if (changes.cast) {
+      updatedSinceOpen = true;
       state = changes.cast.newValue ?? IDLE_STATE;
       render();
     }
   });
-  state = (await sendToWorker({ type: "sync" })) ?? IDLE_STATE;
+  const synced = await sendToWorker({ type: "sync" });
+  if (!updatedSinceOpen) {
+    // Otherwise the listener already has something newer than this reply.
+    state = synced ?? IDLE_STATE;
+  }
   render();
 
   elements.form.addEventListener("submit", (event) => void onSubmit(event));

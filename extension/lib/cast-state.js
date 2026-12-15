@@ -11,6 +11,7 @@ export const Phase = Object.freeze({
 
 export const IDLE_STATE = Object.freeze({
   phase: Phase.IDLE,
+  startId: null,
   receiverIp: null,
   tabId: null,
   startedAt: null,
