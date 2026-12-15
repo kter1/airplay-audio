@@ -162,11 +162,12 @@ test("stopping mid-start releases the backend session and the tab's audio", asyn
       const backend = deferred();
       const capture = deferred();
       const requests = [];
+      const reportedPhases = [];
       let trackStopped = false;
       let sockets = 0;
       let addListener;
       setGlobals(t, {
-        chrome: { runtime: { sendMessage: async () => {}, onMessage: { addListener: (fn) => addListener(fn) } } },
+        chrome: { runtime: { sendMessage: async ({ update }) => void reportedPhases.push(update.phase), onMessage: { addListener: (fn) => addListener(fn) } } },
         fetch: async (url) => {
           const { pathname } = new URL(url);
           requests.push(pathname);
@@ -202,6 +203,7 @@ test("stopping mid-start releases the backend session and the tab's audio", asyn
       assert.equal((await starting).ok, false);
       assert.deepEqual(requests, ["/session/start", "/session/stop"]);
       assert.equal(sockets, 0, "no audio stream was opened");
+      assert.ok(!reportedPhases.includes(Phase.IDLE), "the worker is not told it is idle before cleanup is done");
       assert.equal(trackStopped, step === "capture", "any captured track is stopped");
     });
   }

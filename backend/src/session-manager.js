@@ -194,6 +194,7 @@ export class SessionManager extends EventEmitter {
       error: null,
       streamAttached: false,
       playRequested: false,
+      playAnswer: null,
       backpressureLogged: false,
       lastChunkAt: Date.now(),
       bytesReceived: 0,
@@ -292,7 +293,8 @@ export class SessionManager extends EventEmitter {
 
       session.playRequested = true;
       try {
-        await session.airplay.play(session.mediaUrl);
+        session.playAnswer = session.airplay.play(session.mediaUrl);
+        await session.playAnswer;
       } catch (error) {
         // An HTTP status is a definite refusal. After a timeout or a lost connection the
         // receiver may be playing anyway, so teardown still has to tell it to stop.
@@ -388,6 +390,9 @@ export class SessionManager extends EventEmitter {
   async #releaseResources(session, reason) {
     const steps = [
       async () => {
+        // Requests share one connection, so let a pending /play finish (it has its own time
+        // limit); otherwise /stop would spend its limit waiting behind it.
+        await session.playAnswer?.catch(() => {});
         if (session.airplay && session.playRequested) {
           await session.airplay.stop();
         }

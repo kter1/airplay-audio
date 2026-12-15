@@ -206,8 +206,9 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     const cast = current;
     const stop = async () => {
       if (cast) {
-        await finish(cast, { phase: Phase.IDLE, message: "Casting stopped." });
-        // A start that was still in progress has its own resources to release.
+        // The worker marks the cast idle itself once this page has released everything,
+        // including whatever a start that was still in progress acquires late.
+        await finish(cast, null);
         await cast.starting.catch(() => {});
       }
     };

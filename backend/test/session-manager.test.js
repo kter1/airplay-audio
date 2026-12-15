@@ -307,8 +307,11 @@ test("the receiver is told to stop when a play request may have reached it", asy
   const session = await inFlight.manager.start("192.168.1.77");
   inFlight.manager.ingest(session, Buffer.from([1]));
   await sent.promise;
-  await inFlight.manager.end(session, "client-stop");
+  const ending = inFlight.manager.end(session, "client-stop");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(inFlight.calls.receiverStops, 0, "/stop waits for the answer to /play");
   answer.resolve();
+  await ending;
   assert.equal(inFlight.calls.receiverStops, 1);
 
   // No answer at all: the request may still have taken effect.

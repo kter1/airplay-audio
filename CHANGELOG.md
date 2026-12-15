@@ -11,7 +11,7 @@
 - **Teardown is idempotent and reentrancy-safe.** It also tells the receiver to stop and closes the WebSocket with a reason.
 - **Cancelling works at every step of a start.** A cancelled start can no longer resume, and two starts at once no longer break each other.
 - **Lost connections are handled.** A receiver that hangs up mid-answer is reported instead of stalling the session, every AirPlay request has a firm time limit, and interrupted downloads no longer leave files open.
-- **Sessions hand over cleanly.** A new session, and backend shutdown, wait for the previous session's cleanup, and a start that cannot reach its receiver leaves the current cast running.
+- **Sessions hand over cleanly.** A new session, and backend shutdown, wait for the previous session's cleanup, and a start with no network route to its receiver leaves the current cast running.
 - **The secret scanner detects real credential formats.** Its only patterns had been literals copied from another project.
 - **The policy check flags fewer false positives.** It no longer flags `RegExp.prototype.exec`, and its failure output prints line breaks instead of a literal `\n`.
 - **Correct icons.** The icons are square PNGs instead of a resized 1200×630 JPEG.
