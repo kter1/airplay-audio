@@ -87,6 +87,27 @@ export function isMediaFromSender(contentUrl, senderAddress) {
   return url?.protocol === "http:" && url.hostname === normalizeRemoteAddress(senderAddress);
 }
 
+/**
+ * Returns a function that writes segments to a player's input, skipping them while more
+ * than `maxBacklogBytes` are still unread. A player that stops reading (but stays alive)
+ * then costs at most that much memory here instead of an ever-growing write queue.
+ */
+export function createPlayerFeed(input, { maxBacklogBytes = 1024 * 1024, log = () => {} } = {}) {
+  let skipping = false;
+  return (bytes) => {
+    if (input.writableLength > maxBacklogBytes) {
+      if (!skipping) {
+        log("ffplay is not keeping up; skipping audio until it catches up");
+        skipping = true;
+      }
+      return false;
+    }
+    skipping = false;
+    input.write(bytes);
+    return true;
+  };
+}
+
 /** How to point the backend and the extension at a simulator listening on host:port. */
 export function connectionHints(host, port) {
   if (isLoopbackAddress(host) || host === "localhost") {
@@ -339,10 +360,12 @@ async function main() {
   // ffplay only gets the segment bytes this simulator fetched, never a URL: the media
   // checks above then cover everything it plays, and it opens no connections itself.
   let player = null;
+  let feedPlayer = null;
   const stopPlayer = () => {
     player?.stdin.end();
     player?.kill("SIGTERM");
     player = null;
+    feedPlayer = null;
   };
 
   const simulator = createReceiverSimulator({
@@ -362,12 +385,13 @@ async function main() {
       player.stdin.on("error", () => {
         // ffplay exited (or never started); the error handler below explains why.
       });
+      feedPlayer = createPlayerFeed(player.stdin, { log: (message) => console.warn(`[simulator] ${message}`) });
       player.on("error", (error) => {
         console.error(`[simulator] could not start ffplay (${error.message}); install ffmpeg to hear audio`);
       });
     },
     onSegment: (bytes) => {
-      player?.stdin.write(bytes);
+      feedPlayer?.(bytes);
     },
     onStop: stopPlayer
   });

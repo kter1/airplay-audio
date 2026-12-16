@@ -5,6 +5,7 @@ import test from "node:test";
 import { createAirPlayClient, parsePlistDict } from "../src/airplay-client.js";
 import {
   connectionHints,
+  createPlayerFeed,
   createReceiverSimulator,
   isMediaFromSender,
   parsePlaylist,
@@ -105,6 +106,32 @@ test("simulator hands the player only segment bytes it fetched and checked", asy
   // Each segment is handed over once, in order, and nothing from another server is.
   assert.deepEqual(played, ["audio /one.ts", "audio /two.ts"]);
   assert.equal(otherRequests, 0);
+});
+
+test("a player that stops reading costs a bounded amount of memory", () => {
+  // Stands in for ffplay's stdin: nothing is ever read until the test says so.
+  const input = {
+    writableLength: 0,
+    written: [],
+    write(bytes) {
+      this.written.push(bytes.toString());
+      this.writableLength += bytes.length;
+    }
+  };
+  const logged = [];
+  const feed = createPlayerFeed(input, { maxBacklogBytes: 10, log: (message) => logged.push(message) });
+
+  assert.equal(feed(Buffer.from("seg-1")), true);
+  assert.equal(feed(Buffer.from("seg-2")), true);
+  assert.equal(feed(Buffer.from("seg-3")), true); // 10 bytes unread: still within the limit
+  assert.equal(feed(Buffer.from("seg-4")), false);
+  assert.equal(feed(Buffer.from("seg-5")), false);
+  assert.deepEqual(input.written, ["seg-1", "seg-2", "seg-3"]);
+  assert.equal(logged.length, 1, "one message per stall, not one per skipped segment");
+
+  input.writableLength = 0; // The player caught up.
+  assert.equal(feed(Buffer.from("seg-6")), true);
+  assert.deepEqual(input.written, ["seg-1", "seg-2", "seg-3", "seg-6"]);
 });
 
 test("simulator readiness belongs to the current playback", async (t) => {
