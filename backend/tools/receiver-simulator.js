@@ -88,14 +88,14 @@ export function isMediaFromSender(contentUrl, senderAddress) {
 }
 
 /**
- * Returns a function that writes segments to a player's input, skipping them while more
- * than `maxBacklogBytes` are still unread. A player that stops reading (but stays alive)
- * then costs at most that much memory here instead of an ever-growing write queue.
+ * Returns a function that writes segments to a player's input, skipping any segment that
+ * would leave more than `maxBacklogBytes` unread. A player that stops reading (but stays
+ * alive) then costs at most that much memory here instead of an ever-growing write queue.
  */
 export function createPlayerFeed(input, { maxBacklogBytes = 1024 * 1024, log = () => {} } = {}) {
   let skipping = false;
   return (bytes) => {
-    if (input.writableLength > maxBacklogBytes) {
+    if (input.writableLength + bytes.length > maxBacklogBytes) {
       if (!skipping) {
         log("ffplay is not keeping up; skipping audio until it catches up");
         skipping = true;
