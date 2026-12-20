@@ -4,7 +4,6 @@
   "private": true,
   "type": "module",
   "description": "Cast a Chrome tab's audio to an AirPlay receiver through a security-hardened local backend",
-  "license": "MIT",
   "engines": {
     "node": "^22.13.0 || >=24"
   },

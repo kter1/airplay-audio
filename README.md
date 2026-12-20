@@ -10,7 +10,6 @@
 ![Node.js 22.13+](https://img.shields.io/badge/node-%E2%89%A522.13-339933?logo=nodedotjs&logoColor=white)
 ![Chrome MV3](https://img.shields.io/badge/chrome-manifest%20v3-4285F4?logo=googlechrome&logoColor=white)
 ![Coverage gate](https://img.shields.io/badge/coverage%20gate-85%25%20lines-2b9348)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
 <img src="docs/images/popup-playing.png" width="290" alt="The extension popup casting a tab to a receiver">
 &nbsp;&nbsp;
@@ -171,7 +170,3 @@ This is a working prototype, and its known limits are stated plainly here:
 - **Hardware validation is pending.** The AirPlay client implements the documented AirPlay 1 HTTP media API (Apple TV 2nd/3rd generation and compatible receivers). It is verified against the bundled simulator, not yet on a physical device. AirPlay 2, HomeKit pairing, and password-protected receivers are not supported; the backend reports them with a specific message.
 - **Latency is HLS latency.** Expect several seconds of delay. That's fine for music and podcasts, but not for watching video in sync. The next step is streaming over RAOP (AirPlay's RTSP audio protocol) instead of handing the receiver a playlist.
 - **Scope.** One session at a time, IPv4 only, macOS/Linux. The tab is muted locally while it is being cast, which is how Chrome's tab capture behaves.
-
-## License
-
-[MIT](LICENSE)

@@ -4,7 +4,6 @@
   "private": true,
   "type": "module",
   "description": "Loopback control plane and LAN media plane that turn Chrome tab audio into HLS for AirPlay receivers",
-  "license": "MIT",
   "engines": {
     "node": ">=22"
   },
